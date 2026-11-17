@@ -15,8 +15,8 @@ export default function MerchantLayout({ children }: { children: React.ReactNode
       const s = (await getRealUserSession()) || getStoredSession();
       if (!s) {
         router.replace('/auth');
-      } else if (s.role !== 'merchant' && !s.merchantProfile) {
-        router.replace('/dashboard');
+      } else if (s.role !== 'admin') {
+        router.replace('/dashboard/agents');
       } else {
         setSession(s);
         setIsLoading(false);

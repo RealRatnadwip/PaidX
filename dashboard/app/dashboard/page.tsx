@@ -31,6 +31,7 @@ import {
   Copy,
   Check,
   TrendingUp,
+  Bot,
 } from 'lucide-react';
 
 interface PaymentRow {
@@ -52,9 +53,10 @@ export default function UserDashboardOverviewPage() {
   const [ethBalance, setEthBalance] = useState<string>('0.0000');
   const [isLoadingBalance, setIsLoadingBalance] = useState(true);
 
-  // Real Payments & Cards
+  // Real Payments & Cards / Agents
   const [recentPayments, setRecentPayments] = useState<PaymentRow[]>([]);
   const [cardsCount, setCardsCount] = useState<number>(0);
+  const [agentsCount, setAgentsCount] = useState<number>(0);
 
   // Real Limits from permissions
   const [dailyLimitUsdc, setDailyLimitUsdc] = useState<number>(0);
@@ -114,16 +116,29 @@ export default function UserDashboardOverviewPage() {
         console.warn('[Payments] DB query notice:', payErr);
       }
 
-      // 3. Fetch active cards count
-      try {
-        const { count } = await supabase
-          .from('cards')
-          .select('*', { count: 'exact', head: true })
-          .eq('user_id', s.id);
+      // 3. Fetch active cards count (admin) or active agents count (user)
+      if (s.role === 'admin') {
+        try {
+          const { count } = await supabase
+            .from('cards')
+            .select('*', { count: 'exact', head: true })
+            .eq('user_id', s.id);
 
-        setCardsCount(count || 0);
-      } catch (cErr) {
-        console.warn('[Cards] DB query notice:', cErr);
+          setCardsCount(count || 0);
+        } catch (cErr) {
+          console.warn('[Cards] DB query notice:', cErr);
+        }
+      } else {
+        try {
+          const { count } = await supabase
+            .from('agent_connections')
+            .select('*', { count: 'exact', head: true })
+            .eq('user_id', s.id);
+
+          setAgentsCount(count || 0);
+        } catch (aErr) {
+          console.warn('[Agents] DB query notice:', aErr);
+        }
       }
 
       // 4. Fetch active permissions limit
@@ -153,6 +168,7 @@ export default function UserDashboardOverviewPage() {
 
   if (!session) return null;
 
+  const isAdmin = session.role === 'admin';
   const walletAddr = session.smartAccountAddress || session.eoaAddress || '';
   const spentToday = Math.max(0, dailyLimitUsdc - remainingUsdc);
   const percentSpent = dailyLimitUsdc > 0 ? Math.round((spentToday / dailyLimitUsdc) * 100) : 0;
@@ -207,16 +223,29 @@ export default function UserDashboardOverviewPage() {
             <span>Deposit USDC</span>
           </Button>
 
-          <Link href="/dashboard/cards">
-            <Button
-              variant="primary"
-              size="sm"
-              className="text-xs font-archivo font-semibold bg-[#1749F5] hover:bg-[#113AC8] text-white rounded-xl shadow-sm hover:shadow-md hover:shadow-[#1749F5]/20 px-4 py-2"
-            >
-              <Plus className="w-3.5 h-3.5 mr-1.5" />
-              <span>Link NFC Card</span>
-            </Button>
-          </Link>
+          {isAdmin ? (
+            <Link href="/dashboard/cards">
+              <Button
+                variant="primary"
+                size="sm"
+                className="text-xs font-archivo font-semibold bg-[#1749F5] hover:bg-[#113AC8] text-white rounded-xl shadow-sm hover:shadow-md hover:shadow-[#1749F5]/20 px-4 py-2"
+              >
+                <Plus className="w-3.5 h-3.5 mr-1.5" />
+                <span>Link NFC Card</span>
+              </Button>
+            </Link>
+          ) : (
+            <Link href="/dashboard/agents">
+              <Button
+                variant="primary"
+                size="sm"
+                className="text-xs font-archivo font-semibold bg-[#1749F5] hover:bg-[#113AC8] text-white rounded-xl shadow-sm hover:shadow-md hover:shadow-[#1749F5]/20 px-4 py-2"
+              >
+                <Bot className="w-3.5 h-3.5 mr-1.5" />
+                <span>Agent Wallet</span>
+              </Button>
+            </Link>
+          )}
         </div>
       </div>
 
@@ -229,15 +258,24 @@ export default function UserDashboardOverviewPage() {
           icon={<DollarSign className="w-5 h-5 text-[#1749F5] dark:text-[#5B8EFF]" />}
         />
 
-        <StatCard
-          title="Active Physical Cards"
-          value={`${cardsCount} Card${cardsCount === 1 ? '' : 's'}`}
-          subtitle="Contactless Retail Ready"
-          icon={<Radio className="w-5 h-5 text-[#10B981]" />}
-        />
+        {isAdmin ? (
+          <StatCard
+            title="Active Physical Cards"
+            value={`${cardsCount} Card${cardsCount === 1 ? '' : 's'}`}
+            subtitle="Contactless Retail Ready"
+            icon={<Radio className="w-5 h-5 text-[#10B981]" />}
+          />
+        ) : (
+          <StatCard
+            title="Connected AI Agents"
+            value={`${agentsCount} Agent${agentsCount === 1 ? '' : 's'}`}
+            subtitle="x402 Micropayments Ready"
+            icon={<Bot className="w-5 h-5 text-[#1749F5] dark:text-[#5B8EFF]" />}
+          />
+        )}
 
         <StatCard
-          title="Remaining Daily Limit"
+          title={isAdmin ? "Remaining Daily Limit" : "Daily Delegation Cap"}
           value={`$${remainingUsdc.toFixed(2)} USDC`}
           trend={`${percentSpent}% used`}
           trendDirection={percentSpent > 85 ? 'down' : 'neutral'}
@@ -264,10 +302,10 @@ export default function UserDashboardOverviewPage() {
               </div>
             </div>
             <Link
-              href="/dashboard/cards"
+              href={isAdmin ? "/dashboard/cards" : "/dashboard/agents"}
               className="text-xs sm:text-[13px] font-archivo font-medium text-[#1749F5] dark:text-[#5B8EFF] hover:underline flex items-center gap-1"
             >
-              <span>Manage Delegation</span>
+              <span>{isAdmin ? "Manage Delegation" : "Manage Agent Limits"}</span>
               <ArrowUpRight className="w-3.5 h-3.5" />
             </Link>
           </div>
@@ -293,15 +331,15 @@ export default function UserDashboardOverviewPage() {
         </div>
       )}
 
-      {/* Recent Settled Retail Payments */}
+      {/* Recent Settled Payments */}
       <Card className="p-6 sm:p-8 space-y-4 rounded-[24px] border border-[#E2E8F0] dark:border-white/10 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)]">
         <div className="flex items-center justify-between pb-4 border-b border-[#E2E8F0] dark:border-white/10">
           <div>
             <h3 className="text-sm sm:text-base font-archivo font-bold text-[#090B12] dark:text-[#F5F8FF]">
-              Recent Contactless Payments
+              {isAdmin ? "Recent Contactless Payments" : "Recent Settlement Activity"}
             </h3>
             <p className="text-xs text-[#667085] dark:text-[#94A3B8]">
-              Sub-second taps settled directly on Base L2
+              {isAdmin ? "Sub-second taps settled directly on Base L2" : "Autonomous agent micropayments and settled transactions"}
             </p>
           </div>
           <Link
@@ -322,8 +360,20 @@ export default function UserDashboardOverviewPage() {
               No transactions recorded yet
             </p>
             <p className="text-xs font-archivo text-[#667085] dark:text-[#94A3B8] max-w-sm mx-auto">
-              Tap your linked NFC smart card at any participating countertop PaidX terminal to begin.
+              {isAdmin
+                ? "Tap your linked NFC smart card at any participating countertop PaidX terminal to begin."
+                : "Connect an AI agent via MCP or send an autonomous x402 payment to begin."}
             </p>
+            {!isAdmin && (
+              <div className="pt-2">
+                <Link href="/dashboard/agents">
+                  <Button variant="outline" size="sm" className="text-xs font-archivo gap-1.5">
+                    <Bot className="w-3.5 h-3.5 text-[#1749F5]" />
+                    <span>Open Agent Wallet</span>
+                  </Button>
+                </Link>
+              </div>
+            )}
           </div>
         ) : (
           <div className="divide-y divide-[#E2E8F0] dark:divide-white/5">

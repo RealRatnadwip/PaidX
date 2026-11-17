@@ -36,6 +36,7 @@ export default function OnboardingPage() {
   const router = useRouter();
   const supabase = createBrowserSupabaseClient();
   const [session, setSession] = useState<UserSession | null>(null);
+  const isAdmin = session?.role === 'admin';
 
   // Flow role selection
   const [role, setRole] = useState<'payer' | 'merchant'>('payer');
@@ -468,6 +469,10 @@ export default function OnboardingPage() {
         throw new Error(data.error || 'Failed to save spending allowance');
       }
 
+      if (!isAdmin) {
+        router.push('/dashboard/agents');
+        return;
+      }
       setStep(5);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Error granting permission';
@@ -665,41 +670,43 @@ export default function OnboardingPage() {
           </p>
         </div>
 
-        {/* Role Switcher */}
-        <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#F1F5F9] dark:bg-white/5 rounded-xl border border-[#E2E8F0] dark:border-white/10">
-          <button
-            type="button"
-            onClick={() => {
-              setRole('payer');
-              setStep(connectedAddress ? (upgradeStatus.status === 'upgraded' ? 4 : 3) : 2);
-            }}
-            className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
-              role === 'payer'
-                ? 'bg-white dark:bg-[#1749F5] text-[#111111] dark:text-white shadow-sm'
-                : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#111111] dark:hover:text-white'
-            }`}
-          >
-            <User className="w-4 h-4" />
-            <span>Customer (Payer)</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setRole('merchant')}
-            className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
-              role === 'merchant'
-                ? 'bg-white dark:bg-[#1749F5] text-[#111111] dark:text-white shadow-sm'
-                : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#111111] dark:hover:text-white'
-            }`}
-          >
-            <Store className="w-4 h-4" />
-            <span>Retail Merchant</span>
-          </button>
-        </div>
+        {/* Role Switcher (Admin Only) */}
+        {isAdmin && (
+          <div className="grid grid-cols-2 gap-2 p-1.5 bg-[#F1F5F9] dark:bg-white/5 rounded-xl border border-[#E2E8F0] dark:border-white/10">
+            <button
+              type="button"
+              onClick={() => {
+                setRole('payer');
+                setStep(connectedAddress ? (upgradeStatus.status === 'upgraded' ? 4 : 3) : 2);
+              }}
+              className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
+                role === 'payer'
+                  ? 'bg-white dark:bg-[#1749F5] text-[#111111] dark:text-white shadow-sm'
+                  : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#111111] dark:hover:text-white'
+              }`}
+            >
+              <User className="w-4 h-4" />
+              <span>Customer (Payer)</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole('merchant')}
+              className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
+                role === 'merchant'
+                  ? 'bg-white dark:bg-[#1749F5] text-[#111111] dark:text-white shadow-sm'
+                  : 'text-[#64748B] dark:text-[#94A3B8] hover:text-[#111111] dark:hover:text-white'
+              }`}
+            >
+              <Store className="w-4 h-4" />
+              <span>Retail Merchant (Admin)</span>
+            </button>
+          </div>
+        )}
 
-        {/* 5-Step Stepper for Payer */}
+        {/* Stepper for Payer */}
         {role === 'payer' && (
           <div className="flex items-center justify-between px-2 text-xs">
-            {[1, 2, 3, 4, 5].map((s) => (
+            {(isAdmin ? [1, 2, 3, 4, 5] : [1, 2, 3, 4]).map((s, idx, arr) => (
               <div key={s} className="flex items-center gap-1.5">
                 <div
                   className={`w-7 h-7 rounded-full flex items-center justify-center text-xs font-semibold transition-all ${
@@ -723,7 +730,7 @@ export default function OnboardingPage() {
                 >
                   {s === 1 ? 'Auth' : s === 2 ? 'Wallet' : s === 3 ? 'Upgrade' : s === 4 ? 'Limit' : 'Card'}
                 </span>
-                {s < 5 && <div className="w-4 sm:w-6 h-[1px] bg-[#E2E8F0] dark:bg-white/10 mx-1" />}
+                {idx < arr.length - 1 && <div className="w-4 sm:w-6 h-[1px] bg-[#E2E8F0] dark:bg-white/10 mx-1" />}
               </div>
             ))}
           </div>
@@ -1134,6 +1141,18 @@ export default function OnboardingPage() {
                 </>
               )}
             </Button>
+
+            <div className="pt-2 text-center">
+              <Button
+                type="button"
+                onClick={() => router.push('/dashboard/agents')}
+                variant="ghost"
+                size="sm"
+                className="text-xs text-[#64748B] hover:text-[#111111] dark:text-[#94A3B8] dark:hover:text-white"
+              >
+                Skip & Proceed to Agent Wallet &rarr;
+              </Button>
+            </div>
           </Card>
         )}
 
@@ -1215,6 +1234,21 @@ export default function OnboardingPage() {
                 </Button>
               </form>
             )}
+
+            <div className="pt-3 border-t border-[#E2E8F0] dark:border-white/10 flex items-center justify-between">
+              <span className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                Physical hardware testing is invite-only for developers.
+              </span>
+              <Button
+                type="button"
+                onClick={() => router.push('/dashboard/agents')}
+                variant="outline"
+                size="sm"
+                className="text-xs font-archivo"
+              >
+                Skip & Go to Dashboard
+              </Button>
+            </div>
           </Card>
         )}
 

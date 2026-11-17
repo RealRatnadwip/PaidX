@@ -44,14 +44,16 @@ export function DashboardNav({ session, children }: DashboardNavProps) {
     router.refresh();
   };
 
-  const isMerchantPath = pathname.startsWith('/merchant');
+  const isAdmin = session?.role === 'admin';
+  const isMerchantPath = isAdmin && pathname.startsWith('/merchant');
 
   const userNavItems = [
     { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
-    { label: 'Wallet', href: '/dashboard/wallet', icon: Wallet },
-    { label: 'Cards & Limits', href: '/dashboard/cards', icon: CreditCard },
     { label: 'Agent Wallet', href: '/dashboard/agents', icon: Bot },
+    { label: 'Wallet', href: '/dashboard/wallet', icon: Wallet },
+    ...(isAdmin ? [{ label: 'Cards & Limits', href: '/dashboard/cards', icon: CreditCard }] : []),
     { label: 'Transactions', href: '/dashboard/transactions', icon: DollarSign },
+    ...(isAdmin ? [{ label: 'Admin Console', href: '/admin', icon: ShieldCheck }] : []),
   ];
 
   const merchantNavItems = [
@@ -212,21 +214,23 @@ export function DashboardNav({ session, children }: DashboardNavProps) {
 
           {/* Right: Controls Horizontally & Vertically Aligned */}
           <div className="flex items-center gap-2.5 sm:gap-3">
-            {/* Merchant Portal / User Console Toggle */}
-            {isMerchantPath ? (
-              <Link href="/dashboard" className="hidden sm:inline-flex">
-                <Button variant="ghost" size="sm" className="text-xs font-archivo gap-1.5">
-                  <User className="w-3.5 h-3.5 text-[#1749F5] dark:text-[#5B8EFF]" />
-                  <span>User Console</span>
-                </Button>
-              </Link>
-            ) : (
-              <Link href="/merchant" className="hidden sm:inline-flex">
-                <Button variant="outline" size="sm" className="text-xs font-archivo gap-1.5">
-                  <Store className="w-3.5 h-3.5 text-[#1749F5] dark:text-[#5B8EFF]" />
-                  <span>Merchant Portal</span>
-                </Button>
-              </Link>
+            {/* Merchant Portal / User Console Toggle (Admin Only) */}
+            {isAdmin && (
+              isMerchantPath ? (
+                <Link href="/dashboard" className="hidden sm:inline-flex">
+                  <Button variant="ghost" size="sm" className="text-xs font-archivo gap-1.5">
+                    <User className="w-3.5 h-3.5 text-[#1749F5] dark:text-[#5B8EFF]" />
+                    <span>User Console</span>
+                  </Button>
+                </Link>
+              ) : (
+                <Link href="/merchant" className="hidden sm:inline-flex">
+                  <Button variant="outline" size="sm" className="text-xs font-archivo gap-1.5">
+                    <Store className="w-3.5 h-3.5 text-[#1749F5] dark:text-[#5B8EFF]" />
+                    <span>Merchant Portal</span>
+                  </Button>
+                </Link>
+              )
             )}
 
             {/* Theme Toggle Button */}
@@ -337,28 +341,30 @@ export function DashboardNav({ session, children }: DashboardNavProps) {
                 </div>
               )}
 
-              {isMerchantPath ? (
-                <Link
-                  href="/dashboard"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="w-full block"
-                >
-                  <Button variant="outline" size="sm" className="w-full text-xs font-archivo justify-center">
-                    <User className="w-3.5 h-3.5 mr-1.5 text-[#1749F5] dark:text-[#5B8EFF]" />
-                    Switch to User Console
-                  </Button>
-                </Link>
-              ) : (
-                <Link
-                  href="/merchant"
-                  onClick={() => setMobileMenuOpen(false)}
-                  className="w-full block"
-                >
-                  <Button variant="outline" size="sm" className="w-full text-xs font-archivo justify-center">
-                    <Store className="w-3.5 h-3.5 mr-1.5 text-[#1749F5] dark:text-[#5B8EFF]" />
-                    Switch to Merchant Portal
-                  </Button>
-                </Link>
+              {isAdmin && (
+                isMerchantPath ? (
+                  <Link
+                    href="/dashboard"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="w-full block"
+                  >
+                    <Button variant="outline" size="sm" className="w-full text-xs font-archivo justify-center">
+                      <User className="w-3.5 h-3.5 mr-1.5 text-[#1749F5] dark:text-[#5B8EFF]" />
+                      Switch to User Console
+                    </Button>
+                  </Link>
+                ) : (
+                  <Link
+                    href="/merchant"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="w-full block"
+                  >
+                    <Button variant="outline" size="sm" className="w-full text-xs font-archivo justify-center">
+                      <Store className="w-3.5 h-3.5 mr-1.5 text-[#1749F5] dark:text-[#5B8EFF]" />
+                      Switch to Merchant Portal
+                    </Button>
+                  </Link>
+                )
               )}
 
               <div className="flex items-center justify-between pt-1">

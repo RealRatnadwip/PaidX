@@ -1,7 +1,7 @@
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import type { Database } from '@/lib/supabase/types';
 
-export type UserRole = 'payer' | 'merchant' | 'normal_user' | 'super_admin';
+export type UserRole = 'payer' | 'merchant' | 'normal_user' | 'super_admin' | 'admin';
 export type OnboardingStep = 'wallet_selection' | 'role_selection' | 'profile_setup' | 'completed';
 
 export interface UserSession {
@@ -93,7 +93,14 @@ export async function getRealUserSession(): Promise<UserSession | null> {
   const identifier = user.email || user.phone || '';
   const type = user.phone ? 'phone' : 'email';
   const rawRole = profile?.role || 'user';
-  const role: UserRole = rawRole === 'merchant' ? 'merchant' : 'payer';
+  let role: UserRole = 'payer';
+  if (rawRole === 'admin' || rawRole === 'super_admin') {
+    role = 'admin';
+  } else if (rawRole === 'merchant') {
+    role = 'merchant';
+  } else {
+    role = 'payer';
+  }
 
   let onboardingStep: OnboardingStep = 'completed';
   if (!wallet) {

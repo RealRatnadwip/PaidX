@@ -2,6 +2,7 @@
 
 import React, { useState, useEffect } from 'react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -50,6 +51,7 @@ interface PermissionRow {
 }
 
 export default function CardsAndLimitsPage() {
+  const router = useRouter();
   const [session, setSession] = useState<UserSession | null>(null);
   const [cards, setCards] = useState<CardRow[]>([]);
   const [activePermission, setActivePermission] = useState<PermissionRow | null>(null);
@@ -77,6 +79,11 @@ export default function CardsAndLimitsPage() {
       const s = await getRealUserSession();
       setSession(s);
       if (!s) return;
+
+      if (s.role !== 'admin') {
+        router.replace('/dashboard/agents');
+        return;
+      }
 
       // 1. Fetch real cards
       const { data: cardsData, error: cardsError } = await supabase
@@ -313,7 +320,7 @@ export default function CardsAndLimitsPage() {
     }
   };
 
-  if (!session) return null;
+  if (!session || session.role !== 'admin') return null;
 
   return (
     <div className="space-y-8 sm:space-y-10">

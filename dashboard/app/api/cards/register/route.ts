@@ -26,6 +26,19 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     }
 
+    const supabase = createServerSupabaseClient();
+
+    // Verify admin role for physical card registration
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('role')
+      .eq('id', user.id)
+      .single();
+
+    if (profile?.role !== 'admin') {
+      return NextResponse.json({ error: 'Forbidden: Physical hardware card registration is restricted to protocol administrators' }, { status: 403 });
+    }
+
     const { rawUid, registrationTxHash, prepareOnly } = await req.json();
 
     if (!rawUid || typeof rawUid !== 'string') {
@@ -39,8 +52,6 @@ export async function POST(req: NextRequest) {
     if (prepareOnly) {
       return NextResponse.json({ success: true, uidHash });
     }
-
-    const supabase = createServerSupabaseClient();
 
     // 1. Fetch user's primary wallet_id to avoid NOT NULL violation
     const { data: primaryWallet } = await supabase
