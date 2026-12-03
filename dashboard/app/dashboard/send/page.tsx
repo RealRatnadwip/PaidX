@@ -7,6 +7,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
+import { QrScannerModal } from '@/components/p2p/QrScannerModal';
 import { getRealUserSession, type UserSession } from '@/lib/auth';
 import {
   CHAIN_ID,
@@ -20,6 +21,7 @@ import { ERC20_ABI } from '@/lib/contracts';
 import { formatUsdcDisplay, validateAndParseUsdcAmount } from '@/lib/amount';
 import type { ResolvedRecipient } from '@/lib/ens/types';
 import type { P2pLimitStatus } from '@/lib/p2p/limits';
+import type { ParsedPaymentQrPayload } from '@/lib/p2p/qr';
 import { p2pApiFetch, P2pApiError } from '@/lib/p2p/clientApi';
 import {
   AlertCircle,
@@ -32,13 +34,13 @@ import {
   Clock,
   Copy,
   ExternalLink,
+  QrCode,
   RefreshCw,
   Search,
   Send as SendIcon,
   ShieldCheck,
   Sparkles,
   Trash2,
-  Unlink,
   UserCheck,
   Wallet,
   Zap,
@@ -142,12 +144,7 @@ export default function SendP2pPage() {
   const [mode, setMode] = useState<TransferMode>('eip3009_relayed');
   const [amountError, setAmountError] = useState<string | null>(null);
 
-  const [isEnsPanelOpen, setIsEnsPanelOpen] = useState(false);
-  const [linkedEns, setLinkedEns] = useState<string | null>(null);
-  const [ensInput, setEnsInput] = useState('');
-  const [isLinkingEns, setIsLinkingEns] = useState(false);
-  const [ensError, setEnsError] = useState<string | null>(null);
-  const [ensSuccess, setEnsSuccess] = useState<string | null>(null);
+  const [isQrModalOpen, setIsQrModalOpen] = useState(false);
   const [isSavingContact, setIsSavingContact] = useState(false);
   const [contactSavedFeedback, setContactSavedFeedback] = useState(false);
 
@@ -188,14 +185,11 @@ export default function SendP2pPage() {
 
   const loadPayeesAndLimits = useCallback(async () => {
     try {
-      const [payeesRes, ensRes] = await Promise.all([
-        p2pApiFetch<{ payees: PayeeRecord[]; limits: P2pLimitStatus }>('/api/p2p/payees'),
-        p2pApiFetch<{ ensName: string | null }>('/api/p2p/ens/link').catch(() => ({ ensName: null })),
-      ]);
-      setPayees(payeesRes.payees ?? []);
-      setLimits(payeesRes.limits ?? null);
-      setLinkedEns(ensRes.ensName ?? null);
-      if (ensRes.ensName) setEnsInput(ensRes.ensName);
+      const res = await p2pApiFetch<{ payees: PayeeRecord[]; limits: P2pLimitStatus }>(
+        '/api/p2p/payees'
+      );
+      setPayees(res.payees ?? []);
+      setLimits(res.limits ?? null);
     } catch {
       // Handled gracefully if user session is still loading
     }
@@ -274,43 +268,13 @@ export default function SendP2pPage() {
     };
   }, [handleResolve, loadBalances, loadPayeesAndLimits, stopPolling]);
 
-  const handleLinkEns = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!senderAddress || !ensInput.trim()) return;
-    setIsLinkingEns(true);
-    setEnsError(null);
-    setEnsSuccess(null);
-    try {
-      const res = await p2pApiFetch<{ ensName: string }>('/api/p2p/ens/link', {
-        method: 'POST',
-        body: JSON.stringify({
-          ensName: ensInput.trim(),
-          walletAddress: senderAddress,
-        }),
-      });
-      setLinkedEns(res.ensName);
-      setEnsSuccess(`Verified! "${res.ensName}" resolves to your PaidX wallet.`);
-    } catch (err) {
-      setEnsError(err instanceof Error ? err.message : 'Unable to verify ENS domain.');
-    } finally {
-      setIsLinkingEns(false);
-    }
-  };
-
-  const handleUnlinkEns = async () => {
-    setIsLinkingEns(true);
-    setEnsError(null);
-    setEnsSuccess(null);
-    try {
-      await p2pApiFetch('/api/p2p/ens/link', { method: 'DELETE' });
-      setLinkedEns(null);
-      setEnsInput('');
-      setEnsSuccess('ENS domain unlinked from your profile.');
-    } catch (err) {
-      setEnsError(err instanceof Error ? err.message : 'Failed to unlink ENS.');
-    } finally {
-      setIsLinkingEns(false);
-    }
+  const handleQrDetected = (payload: ParsedPaymentQrPayload) => {
+    const target = payload.ensName || payload.address || payload.recipient;
+    setRecipientInput(target);
+    handleResolve(payload.raw, {
+      prefillAmount: payload.amountDecimal,
+      prefillNote: payload.note,
+    });
   };
 
   const handleSaveContact = async () => {
@@ -581,79 +545,17 @@ export default function SendP2pPage() {
             <Badge variant="info" dot>SEPOLIA USDC</Badge>
           </div>
           <p className="text-xs sm:text-sm font-archivo text-[#64748B] dark:text-[#94A3B8]">
-            Pay friends instantly by ENS domain (Sepolia, Mainnet &amp; Base-linked) or 0x address
+            Pay friends instantly by ENS domain (Sepolia, Mainnet &amp; Base-linked), 0x address, or QR code
           </p>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={() => setIsEnsPanelOpen((prev) => !prev)}
-        >
-          <ShieldCheck className="w-4 h-4 mr-1.5" />
-          {linkedEns ? linkedEns : 'Link My ENS'}
-        </Button>
+        <Link href="/dashboard/receive">
+          <Button variant="outline" size="sm">
+            <QrCode className="w-4 h-4 mr-1.5" />
+            My Receive QR
+          </Button>
+        </Link>
       </div>
-
-      {isEnsPanelOpen && (
-        <Card className="space-y-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <ShieldCheck className="w-4 h-4 text-[#10B981]" />
-              <h2 className="text-base font-archivo font-semibold text-[#111111] dark:text-[#F5F8FF]">
-                Link Verified ENS Domain
-              </h2>
-            </div>
-            {linkedEns && <Badge variant="active">Verified</Badge>}
-          </div>
-          <p className="text-xs font-archivo text-[#64748B] dark:text-[#94A3B8]">
-            Bind an ENS domain that resolves on-chain to{' '}
-            <span className="font-mono">{senderAddress ? truncateAddress(senderAddress) : 'your wallet'}</span>.
-          </p>
-          <form onSubmit={handleLinkEns} className="space-y-3">
-            <Input
-              placeholder="yourname.eth or yourname.base.eth"
-              value={ensInput}
-              onChange={(e) => setEnsInput(e.target.value)}
-            />
-            {ensError && (
-              <div className="p-3 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-500/30 text-xs font-archivo text-red-700 dark:text-red-300 flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{ensError}</span>
-              </div>
-            )}
-            {ensSuccess && (
-              <div className="p-3 rounded-xl bg-[#ECFDF5] dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-500/30 text-xs font-archivo text-[#047857] dark:text-emerald-300 flex items-start gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>{ensSuccess}</span>
-              </div>
-            )}
-            <div className="flex gap-2">
-              <Button
-                type="submit"
-                size="sm"
-                isLoading={isLinkingEns}
-                disabled={!ensInput.trim() || !senderAddress}
-              >
-                Verify &amp; Link ENS
-              </Button>
-              {linkedEns && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={isLinkingEns}
-                  onClick={handleUnlinkEns}
-                >
-                  <Unlink className="w-3.5 h-3.5 mr-1" />
-                  Unlink
-                </Button>
-              )}
-            </div>
-          </form>
-        </Card>
-      )}
 
       {/* Wallet & Limit Strip */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -718,6 +620,15 @@ export default function SendP2pPage() {
                 <h2 className="text-base sm:text-lg font-archivo font-semibold text-[#111111] dark:text-[#F5F8FF]">
                   Who are you paying?
                 </h2>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setIsQrModalOpen(true)}
+                >
+                  <QrCode className="w-4 h-4 mr-1.5 text-[#1749F5]" />
+                  Scan QR
+                </Button>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-3">
@@ -1221,6 +1132,11 @@ export default function SendP2pPage() {
         </Card>
       )}
 
+      <QrScannerModal
+        isOpen={isQrModalOpen}
+        onClose={() => setIsQrModalOpen(false)}
+        onDetected={handleQrDetected}
+      />
     </div>
   );
 }

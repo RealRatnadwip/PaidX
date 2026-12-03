@@ -183,7 +183,7 @@ export default function TransactionsPage() {
             <Badge variant="active" dot>SEPOLIA USDC</Badge>
           </div>
           <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] font-archivo">
-            Unified POS card settlements and Peer-to-Peer ENS USDC transfers
+            Unified POS card settlements and Peer-to-Peer ENS/QR USDC transfers
           </p>
         </div>
 
