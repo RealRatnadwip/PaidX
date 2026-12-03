@@ -6,6 +6,7 @@ import { ERC20_ABI } from '@/lib/contracts';
 import { validateAndParseUsdcAmount } from '@/lib/amount';
 import { resolveRecipient } from '@/lib/ens/resolve';
 import { EnsResolutionError } from '@/lib/ens/types';
+import { parsePaymentQrPayload } from '@/lib/p2p/qr';
 import { releaseP2pLimit, reserveP2pLimit } from '@/lib/p2p/limits';
 import { requireAuthenticatedUser } from '@/lib/server/auth';
 import {
@@ -207,7 +208,9 @@ export async function POST(req: NextRequest) {
 
     // Fresh uncached resolution against ENS (rejecting self & relayer)
     const relayerAddress = getSessionAccountAddress();
-    const resolved = await resolveRecipient(rawRecipientInput, {
+    const parsedQr = parsePaymentQrPayload(rawRecipientInput);
+    const targetForResolve = parsedQr?.recipient || rawRecipientInput;
+    const resolved = await resolveRecipient(targetForResolve, {
       bypassCache: true,
       senderAddress: senderChecksum,
       rejectSelfTransfer: true,

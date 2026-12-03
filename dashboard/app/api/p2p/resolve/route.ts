@@ -1,8 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { CHAIN_ID } from '@/lib/base';
+import { isSupportedSettlementChainId } from '@/lib/ens/normalize';
 import { resolveRecipient } from '@/lib/ens/resolve';
 import { EnsResolutionError } from '@/lib/ens/types';
 import { getUserP2pLimitStatus } from '@/lib/p2p/limits';
+import { parsePaymentQrPayload } from '@/lib/p2p/qr';
 import { requireAuthenticatedUser } from '@/lib/server/auth';
 import { checkUserRateLimit, sanitizeP2pError } from '@/lib/server/p2pSecurity';
 import { getSessionAccountAddress } from '@/lib/server/sessionAccount';
@@ -48,10 +50,23 @@ export async function POST(req: NextRequest) {
 
     if (!rawInput) {
       return NextResponse.json(
-        { error: 'Recipient ENS name or 0x address is required.', code: 'INVALID_RECIPIENT' },
+        { error: 'Recipient ENS name, 0x address, or QR URI is required.', code: 'INVALID_RECIPIENT' },
         { status: 400 }
       );
     }
+
+    const parsedQr = parsePaymentQrPayload(rawInput);
+    if (parsedQr && !isSupportedSettlementChainId(parsedQr.chainId)) {
+      return NextResponse.json(
+        {
+          error: `Unsupported QR chain ID (${parsedQr.chainId}). PaidX P2P settles USDC on Ethereum Sepolia (${CHAIN_ID}).`,
+          code: 'UNSUPPORTED_CHAIN',
+        },
+        { status: 400 }
+      );
+    }
+
+    const targetForResolve = parsedQr?.recipient || rawInput;
 
     const { data: primaryWalletRow } = await supabase
       .from('wallets')
@@ -62,7 +77,7 @@ export async function POST(req: NextRequest) {
       .maybeSingle();
 
     const relayerAddress = getSessionAccountAddress();
-    const resolved = await resolveRecipient(rawInput, {
+    const resolved = await resolveRecipient(targetForResolve, {
       bypassCache,
       senderAddress: primaryWalletRow?.address ?? null,
       rejectSelfTransfer: true,
@@ -102,6 +117,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       recipient: resolved,
       requiresExtraConfirm: resolved.requiresExtraConfirm,
+      prefill: parsedQr
+        ? {
+            amount: parsedQr.amountDecimal,
+            note: parsedQr.note,
+            sourceKind: parsedQr.sourceKind,
+          }
+        : null,
       limits,
     });
   } catch (err) {
