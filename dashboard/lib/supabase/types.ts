@@ -16,6 +16,7 @@ export type Database = {
           email: string | null;
           phone: string | null;
           role: string;
+          currency_preference: string;
           ens_name: string | null;
           ens_verified_at: string | null;
           created_at: string;
@@ -27,6 +28,7 @@ export type Database = {
           email?: string | null;
           phone?: string | null;
           role?: string;
+          currency_preference?: string;
           ens_name?: string | null;
           ens_verified_at?: string | null;
           created_at?: string;
@@ -38,6 +40,7 @@ export type Database = {
           email?: string | null;
           phone?: string | null;
           role?: string;
+          currency_preference?: string;
           ens_name?: string | null;
           ens_verified_at?: string | null;
           created_at?: string;

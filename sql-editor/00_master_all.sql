@@ -1055,6 +1055,19 @@ $$;
 REVOKE ALL ON FUNCTION public.check_p2p_rate_limit(TEXT, INT, INT) FROM PUBLIC, anon, authenticated;
 GRANT EXECUTE ON FUNCTION public.check_p2p_rate_limit(TEXT, INT, INT) TO service_role;
 
+-- ------------------------------------------------------------------------------
+-- 13. Profile Currency Preference
+-- ------------------------------------------------------------------------------
+ALTER TABLE public.profiles
+  ADD COLUMN IF NOT EXISTS currency_preference TEXT NOT NULL DEFAULT 'USDC';
+
+ALTER TABLE public.profiles
+  DROP CONSTRAINT IF EXISTS profiles_currency_preference_check;
+
+ALTER TABLE public.profiles
+  ADD CONSTRAINT profiles_currency_preference_check
+  CHECK (currency_preference IN ('USDC', 'USD', 'EUR', 'INR', 'GBP'));
+
 -- Success verification notice
 DO $$
 BEGIN
