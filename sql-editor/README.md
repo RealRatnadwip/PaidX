@@ -40,3 +40,11 @@ If you prefer to run migrations individually:
    - Creates `waitlist_subscribers` table with unique email constraint and RLS
    - Adds `get_waitlist_count()` security-definer function for privacy-safe aggregate counting.
 
+7. **`07_p2p.sql`**
+   - Supports: Peer-to-Peer USDC transfers via ENS (`Send` & ENS linking)
+   - Adds `profiles.ens_name`, `p2p_transfers`, `p2p_payees`, `p2p_limits`, RLS policies, and atomic limit RPCs.
+
+8. **`08_p2p_hardening.sql`**
+   - Supports: P2P submit idempotency, `'uncertain'` transfer reconciliation state, and DB-backed rate limits
+   - Extends `p2p_transfers` with `'uncertain'` status and `submit_idempotency_key`, adds `p2p_rate_limits` and `check_p2p_rate_limit(...)`.
+
