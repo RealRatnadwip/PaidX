@@ -242,6 +242,70 @@ export const ERC20_ABI = [
   }
 ] as const;
 
+/**
+ * EIP-3009 (Transfer With Authorization) ABI for Circle Sepolia USDC
+ * (0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238).
+ */
+export const EIP3009_ABI = [
+  {
+    type: "function",
+    name: "name",
+    inputs: [],
+    outputs: [{ name: "", type: "string", internalType: "string" }],
+    stateMutability: "view"
+  },
+  {
+    type: "function",
+    name: "version",
+    inputs: [],
+    outputs: [{ name: "", type: "string", internalType: "string" }],
+    stateMutability: "view"
+  },
+  {
+    type: "function",
+    name: "DOMAIN_SEPARATOR",
+    inputs: [],
+    outputs: [{ name: "", type: "bytes32", internalType: "bytes32" }],
+    stateMutability: "view"
+  },
+  {
+    type: "function",
+    name: "authorizationState",
+    inputs: [
+      { name: "authorizer", type: "address", internalType: "address" },
+      { name: "nonce", type: "bytes32", internalType: "bytes32" }
+    ],
+    outputs: [{ name: "", type: "bool", internalType: "bool" }],
+    stateMutability: "view"
+  },
+  {
+    type: "function",
+    name: "transferWithAuthorization",
+    inputs: [
+      { name: "from", type: "address", internalType: "address" },
+      { name: "to", type: "address", internalType: "address" },
+      { name: "value", type: "uint256", internalType: "uint256" },
+      { name: "validAfter", type: "uint256", internalType: "uint256" },
+      { name: "validBefore", type: "uint256", internalType: "uint256" },
+      { name: "nonce", type: "bytes32", internalType: "bytes32" },
+      { name: "v", type: "uint8", internalType: "uint8" },
+      { name: "r", type: "bytes32", internalType: "bytes32" },
+      { name: "s", type: "bytes32", internalType: "bytes32" }
+    ],
+    outputs: [],
+    stateMutability: "nonpayable"
+  },
+  {
+    type: "event",
+    name: "AuthorizationUsed",
+    inputs: [
+      { name: "authorizer", type: "address", indexed: true, internalType: "address" },
+      { name: "nonce", type: "bytes32", indexed: true, internalType: "bytes32" }
+    ],
+    anonymous: false
+  }
+] as const;
+
 export function getCardRegistryAddress(): string {
   return process.env.NEXT_PUBLIC_CARD_REGISTRY_ADDRESS || '0x7cBD8DE77C16Ba79A1fe10E30913517845D68e51';
 }
