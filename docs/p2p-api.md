@@ -1,4 +1,4 @@
-# PaidX P2P Transfers & ENS Resolution API Contract
+# PaidX P2P Transfers, ENS Resolution & Profile API Contract
 
 > **Target Network**: Ethereum Sepolia (`CHAIN_ID = 11155111`)  
 > **Settlement Asset**: Circle Sepolia USDC (`0x1c7D4B196Cb0C7B01d743Fbc6116a902379C7238`, 6 decimals)
@@ -22,7 +22,7 @@
 
 ### 1. `POST /api/p2p/resolve`
 
-Normalizes (`ENSIP-15`) and resolves an ENS domain or `0x` address. Enforces blocked addresses (zero, `0x...dead`, USDC, PaidX system contracts, Session Relayer) and self-transfer rejection.
+Normalizes (`ENSIP-15`) and resolves an ENS domain, `0x` address, or EIP-681 QR URI. Enforces blocked addresses (zero, `0x...dead`, USDC, PaidX system contracts, Session Relayer) and self-transfer rejection.
 
 - **Rate Limit**: `30` requests per `60s` per user (`429 RATE_LIMITED` + `Retry-After` header).
 - **ENS Chain Defaults**: `ENS_NETWORK=sepolia` by default. `ALLOW_MAINNET_ENS_FALLBACK` and `ALLOW_BASE_ENS_COIN_TYPE` (`2147492101n`) are **OFF (`false`) by default**. If explicitly enabled and triggered, `requiresExtraConfirm: true` and `MAINNET_ENS_FALLBACK` / `CROSS_CHAIN_ENS_WARNING` / `RESOLVED_VIA_BASE_RECORD` warnings are returned—frontend **must** require an explicit confirmation step before continuing.
@@ -58,6 +58,7 @@ Normalizes (`ENSIP-15`) and resolves an ENS domain or `0x` address. Enforces blo
     "resolvedAt": "2026-11-30T01:30:00.000Z"
   },
   "requiresExtraConfirm": false,
+  "prefill": null,
   "limits": {
     "dailyLimit": "500000000",
     "perTxLimit": "100000000",
@@ -217,6 +218,53 @@ If `direct_tx` has already mined with a matching `Transfer` log, returns `200 OK
 
 ---
 
+## Profile & Onboarding API
+
+### 8. `GET` / `PATCH /api/profile`
+
+Returns masked contact fields (never raw email/phone, never hashes, never bearer tokens or ERC-7715 grant payloads) alongside deterministic 7-stage onboarding progress (`requiredDone / requiredTotal = 3 / 3 = 100%` for P2P-only users).
+
+**`GET` Response `200 OK`**
+```json
+{
+  "id": "11111111-1111-4111-8111-111111111111",
+  "displayName": "Alice",
+  "maskedEmail": "a*****e@example.com",
+  "maskedPhone": "***-***-5309",
+  "role": "user",
+  "currencyPreference": "USDC",
+  "ensName": "alice.eth",
+  "ensVerifiedAt": "2026-11-30T00:02:00.000Z",
+  "primaryWallet": {
+    "address": "0xf39fd6e51aad88f6f4ce6ab8827279cfffb92266",
+    "kind": "eoa",
+    "smartAccountUpgraded": false,
+    "createdAt": "2026-11-30T00:01:00.000Z"
+  },
+  "onboarding": {
+    "stages": [
+      {
+        "id": "account_created",
+        "title": "Account created",
+        "required": true,
+        "status": "done",
+        "completedAt": "2026-11-30T00:00:00.000Z",
+        "unlocks": "Authenticated PaidX console session",
+        "cta": { "label": "Sign In", "href": "/auth" }
+      }
+    ],
+    "requiredDone": 3,
+    "requiredTotal": 3,
+    "percent": 100,
+    "nextStage": { "id": "smart_account_upgraded", "status": "optional", "..." : "..." }
+  }
+}
+```
+- **Stages**: `account_created` (req), `profile_completed` (req), `wallet_connected` (req), `smart_account_upgraded` (opt), `ens_linked` (opt), `p2p_limits_reviewed` (opt), `first_transfer_sent` (opt).
+- **`PATCH /api/profile`**: Accepts **only** `display_name` (`1..64` chars) and `currency_preference` (`USDC | USD | EUR | INR | GBP`). Explicitly rejects `role`, `email`, `phone`, `ens_name`, `onboarding_step`, or `id` with `400 FORBIDDEN_PROFILE_FIELD`.
+
+---
+
 ## Error Codes Reference
 
 | Code | HTTP Status | Meaning |
@@ -225,6 +273,7 @@ If `direct_tx` has already mined with a matching `Transfer` log, returns `200 OK
 | `INVALID_RECIPIENT` / `INVALID_AMOUNT` / `UNSUPPORTED_CHAIN` / `INVALID_MODE` | `400` | Input format or chain validation failure |
 | `SELF_TRANSFER` / `BLOCKED_ADDRESS` / `BLOCKED_RECIPIENT` | `400` | Attempted send to self, relayer, token contract, burn, or zero address |
 | `LIMIT_EXCEEDED` / `INSUFFICIENT_BALANCE` | `400` | Exceeds per-tx/daily P2P cap or wallet USDC balance |
+| `FORBIDDEN_PROFILE_FIELD` / `INVALID_PROFILE_UPDATE` | `400` | Disallowed field or invalid display name/currency on `PATCH /api/profile` |
 | `WALLET_NOT_LINKED` / `PRIMARY_WALLET_MISMATCH` | `403` | Sender is not caller's `is_primary = true` Sepolia wallet |
 | `ENS_NOT_FOUND` / `NOT_FOUND` | `404` | ENS domain has no matching address record or transfer ID not found |
 | `ENS_CHANGED` | `409` | Live uncached ENS resolution changed after prepare/signature |
