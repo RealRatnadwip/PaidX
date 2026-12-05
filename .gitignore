@@ -89,7 +89,5 @@ v1-images/
 prompts/
 docs-system/
 
-# Isolated Account Recovery & Super Admin Ops (local env & docs)
-recovery-ops/
-frontend-ops/
-backend-ops/
+# Isolated PaidX Ops (Frontend, Backend, Recovery env & docs)
+paidx-ops/
