@@ -27,10 +27,10 @@ export async function POST(req: NextRequest) {
 
     const supabase = createServerSupabaseClient();
 
-    // Verify ownership: agent must belong to authenticated user
+    // Verify ownership: agent must belong to authenticated user (include wallet_id!)
     const { data: existingAgent, error: findError } = await supabase
       .from('agent_connections')
-      .select('id, user_id, status')
+      .select('id, user_id, wallet_id, status')
       .eq('id', agentId)
       .maybeSingle();
 
@@ -77,18 +77,34 @@ export async function POST(req: NextRequest) {
       .eq('agent_id', agentId)
       .eq('status', 'reserved');
 
-    // Instantly wipe delegated session key from in-memory signer (Requirement 8)
-    delegatedSigner.unregisterAgentSessionKey(agentId);
+    // Instantly wipe delegated session key from in-memory signer & PostgreSQL
+    await delegatedSigner.revokeAgentSessionKeyAsync(agentId);
 
-    // If connected to a wallet, also purge active MPC signing credentials
+    // Disable autonomous payments on this agent's policy
+    await supabase
+      .from('agent_policies')
+      .update({ autonomous_payments_enabled: false, updated_at: nowIso })
+      .eq('agent_id', agentId);
+
+    // If connected to a wallet and no other active agents remain on this wallet,
+    // revoke active MPC signing credentials across all instances
     if (existingAgent.wallet_id) {
-      const { data: w } = await supabase
-        .from('wallets')
-        .select('address')
-        .eq('id', existingAgent.wallet_id)
-        .maybeSingle();
-      if (w?.address) {
-        defaultMpcSigner.unregisterMpcKey(w.address);
+      const { data: otherActiveAgents } = await supabase
+        .from('agent_connections')
+        .select('id')
+        .eq('wallet_id', existingAgent.wallet_id)
+        .eq('status', 'active');
+
+      const hasOtherActive = Array.isArray(otherActiveAgents) && otherActiveAgents.length > 0;
+      if (!hasOtherActive) {
+        const { data: w } = await supabase
+          .from('wallets')
+          .select('address')
+          .eq('id', existingAgent.wallet_id)
+          .maybeSingle();
+        if (w?.address) {
+          await defaultMpcSigner.revokeMpcKeyAsync(w.address);
+        }
       }
     }
 

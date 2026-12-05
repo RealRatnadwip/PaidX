@@ -1,6 +1,6 @@
 /**
  * PaidX MCP Tools Definitions
- * Standard schema definitions for all 16 Model Context Protocol tools.
+ * Standard schema definitions for all 21 Model Context Protocol tools.
  */
 
 export interface McpToolSchema {

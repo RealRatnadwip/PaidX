@@ -46,10 +46,23 @@ export function getPgPool(): PgPool {
   return cachedPgPool;
 }
 
+// Optional test query executor hook for unit tests
+let testQueryExecutor: (<T = any>(sqlText: string, params?: any[]) => Promise<T[]>) | null = null;
+
+export function setTestQueryExecutor(
+  fn: (<T = any>(sqlText: string, params?: any[]) => Promise<T[]>) | null
+) {
+  testQueryExecutor = fn;
+}
+
 /**
  * Execute a parameterized SQL query on the active Postgres database.
  */
 export async function query<T = any>(sqlText: string, params: any[] = []): Promise<T[]> {
+  if (testQueryExecutor) {
+    return testQueryExecutor<T>(sqlText, params);
+  }
+
   const connStr = getConnectionString();
 
   if (connStr.includes('neon.tech')) {

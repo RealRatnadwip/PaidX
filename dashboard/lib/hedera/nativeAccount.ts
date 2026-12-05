@@ -71,21 +71,14 @@ export async function createNativeHederaAccount({
 
   const evmAddress = computeEvmAddressFromPublicKey(cleanHex);
 
-  const operatorId = process.env.HEDERA_OPERATOR_ID;
-  const operatorKey = process.env.HEDERA_OPERATOR_KEY;
+  const operatorId = process.env.HEDERA_OPERATOR_ID?.trim();
+  const operatorKey = process.env.HEDERA_OPERATOR_KEY?.trim();
 
-  // In test environments or when operator credentials are mock/missing
+  // Fail closed when operator credentials are missing or mock placeholders
   if (!operatorId || !operatorKey || operatorId === '0.0.mock') {
-    const mockNum = 10000000 + Math.abs(parseInt(cleanHex.slice(0, 8), 16) % 9000000);
-    const mockAccountId = `0.0.${mockNum}`;
-    return {
-      accountId: mockAccountId,
-      evmAddress,
-      publicKeyHex: cleanHex,
-      initialBalanceHbar,
-      network: 'hedera:testnet',
-      transactionId: `${mockAccountId}@${Date.now() / 1000}.000000000`,
-    };
+    throw new Error(
+      '[Hedera Configuration Error] HEDERA_OPERATOR_ID and HEDERA_OPERATOR_KEY are required to create a real Hedera Testnet account.'
+    );
   }
 
   // Authoritative Hedera SDK transaction submission

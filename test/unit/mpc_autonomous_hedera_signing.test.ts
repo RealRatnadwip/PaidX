@@ -28,6 +28,8 @@ import {
 import {
   prepareMpcAccountAuthorization,
   finalizeMpcAccountAuthorization,
+  setTestMpcEnrollmentExecutor,
+  clearSubmittedEnrollmentTxIds,
 } from '../../dashboard/lib/hedera/signing/mpcEnrollment.ts';
 import {
   getWalletSigningProvider,
@@ -291,6 +293,9 @@ function createMockSupabaseClient(db: MockDb) {
 }
 
 test('PaidX MPC-Based Autonomous Hedera Signing & Account Authorization Suite', async (t) => {
+  const prevMpcKey = process.env.PAIDX_MPC_SERVER_KEY;
+  process.env.PAIDX_MPC_SERVER_KEY = 'test-mpc-server-key-with-at-least-32-chars-012345';
+
   const userA = 'user_alice_testnet';
   const mainWalletAddress = '0.0.123456';
   const recipientAddress = '0.0.11334921';
@@ -302,7 +307,16 @@ test('PaidX MPC-Based Autonomous Hedera Signing & Account Authorization Suite', 
   let mockDb: MockDb;
   let mockSupabase: any;
 
+  t.after(() => {
+    setTestMpcEnrollmentExecutor(null);
+    clearSubmittedEnrollmentTxIds();
+    if (prevMpcKey !== undefined) process.env.PAIDX_MPC_SERVER_KEY = prevMpcKey;
+    else delete process.env.PAIDX_MPC_SERVER_KEY;
+  });
+
   t.beforeEach(() => {
+    clearSubmittedEnrollmentTxIds();
+    setTestMpcEnrollmentExecutor(null);
     mockDb = {
       wallets: [
         {
@@ -478,7 +492,42 @@ test('PaidX MPC-Based Autonomous Hedera Signing & Account Authorization Suite', 
     const userSig = userMetaMaskPrivKey.sign(txBytes);
     const userSigHex = Buffer.from(userSig).toString('hex');
 
-    // 3. Finalize Account Authorization
+    // 3. Finalize Account Authorization (simulate on-chain submission + Mirror Node update)
+    let onChainEnrolled = false;
+    setTestMirrorMock({
+      getAccount: async (accId: string) => {
+        const keyStructure: any = onChainEnrolled
+          ? {
+              _type: 'ThresholdKey',
+              threshold: 1,
+              keys: [
+                { _type: 'ECDSA_SECP256K1', key: userMetaMaskPubKey.toStringRaw() },
+                { _type: 'ECDSA_SECP256K1', key: thresholdKey.publicKeyHex },
+              ],
+            }
+          : {
+              _type: 'ECDSA_SECP256K1',
+              key: userMetaMaskPubKey.toStringRaw(),
+            };
+        return {
+          account: accId,
+          alias: null,
+          auto_renew_period: 7776000,
+          balance: { balance: 10000000000, timestamp: '1', tokens: [] },
+          deleted: false,
+          evm_address: '0x9f5aea90e65bab8fbc49385f5076391a6a26ed28',
+          key: keyStructure,
+        };
+      },
+    });
+    setTestMpcEnrollmentExecutor(async (_tx, accId) => {
+      onChainEnrolled = true;
+      return {
+        transactionId: `${accId}@1730000000.000000001`,
+        receiptStatus: 'SUCCESS',
+      };
+    });
+
     const result = await finalizeMpcAccountAuthorization({
       thresholdKey,
       userSignatureHex: userSigHex,

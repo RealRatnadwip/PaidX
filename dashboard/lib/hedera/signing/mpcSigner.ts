@@ -12,6 +12,19 @@ import { keccak_256 } from '@noble/hashes/sha3';
 import type { IWalletSigningProvider, SignerPublicKeyInfo } from './types';
 import { getMirrorAccount, type MirrorAccount } from '../mirrorNode';
 import { keyStructureMatches, type MirrorKeyNode } from './delegatedSigner';
+import {
+  MpcKeyStore,
+  type EncryptedKeyShare,
+} from './keyStore';
+import {
+  saveMpcKeyToDb,
+  loadMpcKeyFromDb,
+  revokeMpcKeyInDb,
+  recordMpcIntentNonceInDb,
+  type MpcKeyPersistenceMeta,
+} from './mpcStore';
+
+export { MpcKeyStore, type EncryptedKeyShare };
 
 // -----------------------------------------------------------------------------
 // Curve Orders and Constants
@@ -31,14 +44,6 @@ export interface MpcShare {
   index: number; // 1 = Agent session, 2 = Server co-signer, 3 = User recovery
   value: string; // 32-byte scalar hex
   fingerprint: string;
-}
-
-export interface EncryptedKeyShare {
-  iv: string; // 12-byte hex
-  ciphertext: string; // hex
-  tag: string; // 16-byte auth tag hex
-  algorithm: 'aes-256-gcm';
-  version: number;
 }
 
 export interface MpcThresholdKey {
@@ -101,56 +106,6 @@ export function lagrangeCoefficient(
 }
 
 // -----------------------------------------------------------------------------
-// AES-256-GCM Keystore for Server Key Shares
-// -----------------------------------------------------------------------------
-
-export class MpcKeyStore {
-  private encryptionKey: Buffer;
-
-  constructor(secretKeyHexOrStr?: string) {
-    const raw =
-      secretKeyHexOrStr ||
-      process.env.PAIDX_MPC_SERVER_KEY ||
-      'paidx-production-mpc-key-vault-seed-default-32bytes';
-
-    this.encryptionKey = crypto.createHash('sha256').update(raw).digest();
-  }
-
-  /**
-   * Encrypts a scalar share using AES-256-GCM with authenticated tag.
-   */
-  public encryptShare(shareHex: string): EncryptedKeyShare {
-    const iv = crypto.randomBytes(12);
-    const cipher = crypto.createCipheriv('aes-256-gcm', this.encryptionKey, iv);
-    let ciphertext = cipher.update(shareHex, 'utf8', 'hex');
-    ciphertext += cipher.final('hex');
-    const tag = cipher.getAuthTag();
-
-    return {
-      iv: iv.toString('hex'),
-      ciphertext,
-      tag: tag.toString('hex'),
-      algorithm: 'aes-256-gcm',
-      version: 1,
-    };
-  }
-
-  /**
-   * Decrypts an authenticated AES-256-GCM share. Fails closed on tampering.
-   */
-  public decryptShare(encrypted: EncryptedKeyShare): string {
-    const iv = Buffer.from(encrypted.iv, 'hex');
-    const tag = Buffer.from(encrypted.tag, 'hex');
-    const decipher = crypto.createDecipheriv('aes-256-gcm', this.encryptionKey, iv);
-    decipher.setAuthTag(tag);
-
-    let decrypted = decipher.update(encrypted.ciphertext, 'hex', 'utf8');
-    decrypted += decipher.final('utf8');
-    return decrypted;
-  }
-}
-
-// -----------------------------------------------------------------------------
 // 2-of-3 MPC Threshold Signature Engine
 // -----------------------------------------------------------------------------
 
@@ -160,6 +115,10 @@ export class MpcTssEngine {
 
   constructor(keyStore?: MpcKeyStore) {
     this.keyStore = keyStore || new MpcKeyStore();
+  }
+
+  public getKeyStore(): MpcKeyStore {
+    return this.keyStore;
   }
 
   /**
@@ -368,10 +327,20 @@ export class MpcTssEngine {
         throw new Error('[MPC Security Exception] Nonce commitment verification failed.');
       }
 
-      // Replay protection check
+      // Replay protection check (in-memory + persistent DB when explicit nonce/validStart is bound)
       const replayKey = `${key.accountId}:${intentHash}:${k1.toString(16).slice(0, 16)}`;
       if (this.usedIntentNonces.has(replayKey)) {
         throw new Error('[MPC Security Exception] Replay detected: Nonce commitment already used for transaction intent.');
+      }
+      if (intentContext?.nonce) {
+        const persistentNonceHash = crypto
+          .createHash('sha256')
+          .update(`${key.accountId}:${intentHash}:${intentContext.nonce}`)
+          .digest('hex');
+        const { replayDetected } = await recordMpcIntentNonceInDb(persistentNonceHash, key.accountId);
+        if (replayDetected) {
+          throw new Error('[MPC Security Exception] Replay detected: Intent nonce already consumed.');
+        }
       }
       this.usedIntentNonces.add(replayKey);
       if (this.usedIntentNonces.size > 10000) {
@@ -518,24 +487,26 @@ export class MpcTssEngine {
    * Rotates all 3 shares using a zero-constant polynomial h(z) = 0 + b1*z (mod order).
    * The public key P remains identical on-chain; NO Hedera account update transaction is needed.
    * Old shares are rendered completely useless against collusion.
+   * Computes rotated Share 3 via Lagrange linearity (2*s'_2 - s'_1) so Share 3 never needs server storage.
    */
   public rotateThresholdShares(key: MpcThresholdKey): MpcThresholdKey {
     const order = this.getOrder(key.curve);
 
-    // Choose random b1
+    // Choose non-zero random b1
     const b1Bytes = crypto.randomBytes(32);
-    const b1 = mod(BigInt('0x' + b1Bytes.toString('hex')), order);
+    let b1 = mod(BigInt('0x' + b1Bytes.toString('hex')), order);
+    if (b1 === 0n) b1 = 1n;
 
     // Decrypt old server share
     const oldS2Hex = this.keyStore.decryptShare(key.encryptedServerShare);
     const oldS1 = BigInt('0x' + key.agentSessionShare.value);
     const oldS2 = BigInt('0x' + oldS2Hex);
-    const oldS3 = BigInt('0x' + key.userRecoveryShare.value);
 
     // Compute updated shares: s'_i = s_i + b1 * i (mod order)
     const newS1 = mod(oldS1 + b1 * 1n, order);
     const newS2 = mod(oldS2 + b1 * 2n, order);
-    const newS3 = mod(oldS3 + b1 * 3n, order);
+    // f'(3) = 2*f'(2) - f'(1) mod order
+    const newS3 = mod(2n * newS2 - newS1, order);
 
     const s1Hex = newS1.toString(16).padStart(64, '0');
     const s2Hex = newS2.toString(16).padStart(64, '0');
@@ -569,11 +540,27 @@ export class MpcTssEngine {
 
   /**
    * Recovers the master key using User Recovery Share (Share 3) + Server Share (Share 2).
+   * Cryptographically verifies that the reconstructed scalar matches the registered MPC public key.
    */
   public recoverKeyWithUserShare(
     key: MpcThresholdKey,
     userRecoveryShare: MpcShare
   ): string {
+    if (!userRecoveryShare || userRecoveryShare.index !== 3 || !userRecoveryShare.value) {
+      throw new Error('[MPC Security Exception] Invalid User Recovery Share (expected Share 3 with hex scalar).');
+    }
+
+    const expectedFingerprint = key.userRecoveryShare?.fingerprint;
+    const providedFingerprint = crypto
+      .createHash('sha256')
+      .update(userRecoveryShare.value)
+      .digest('hex')
+      .slice(0, 16);
+
+    if (expectedFingerprint && providedFingerprint !== expectedFingerprint) {
+      throw new Error('[MPC Security Exception] User recovery share fingerprint does not match registered recovery share.');
+    }
+
     const s2Hex = this.keyStore.decryptShare(key.encryptedServerShare);
     const serverShare: MpcShare = {
       index: 2,
@@ -582,7 +569,24 @@ export class MpcTssEngine {
     };
 
     const reconstructed = this.reconstructFromShares(userRecoveryShare, serverShare, key.curve);
-    return reconstructed.toString(16).padStart(64, '0');
+    const scalarHex = reconstructed.toString(16).padStart(64, '0');
+
+    // Verify reconstructed scalar matches registered public key
+    const cleanExpectedPub = key.publicKeyHex.replace(/^0x/, '').toLowerCase();
+    let derivedPubHex = '';
+    if (key.curve === 'secp256k1') {
+      const pt = secp256k1.ProjectivePoint.BASE.multiply(reconstructed);
+      derivedPubHex = Buffer.from(pt.toRawBytes(true)).toString('hex').toLowerCase();
+    } else {
+      const pt = ed25519.ExtendedPoint.BASE.multiply(reconstructed);
+      derivedPubHex = Buffer.from(pt.toRawBytes()).toString('hex').toLowerCase();
+    }
+
+    if (derivedPubHex !== cleanExpectedPub) {
+      throw new Error('[MPC Security Exception] User recovery share failed public key verification.');
+    }
+
+    return scalarHex;
   }
 }
 
@@ -595,6 +599,7 @@ export class MpcWalletSigningProvider implements IWalletSigningProvider {
 
   private engine: MpcTssEngine;
   private keyRegistry = new Map<string, MpcThresholdKey>();
+  private revokedAccounts = new Set<string>();
 
   constructor(engine?: MpcTssEngine) {
     this.engine = engine || new MpcTssEngine();
@@ -605,14 +610,32 @@ export class MpcWalletSigningProvider implements IWalletSigningProvider {
   }
 
   /**
-   * Registers an active MPC threshold key for a Hedera account.
+   * Registers an active MPC threshold key in the warm in-memory registry.
    */
   public registerMpcKey(key: MpcThresholdKey): void {
-    this.keyRegistry.set(key.accountId.trim(), key);
+    const cleanId = key.accountId.trim();
+    this.revokedAccounts.delete(cleanId);
+    this.keyRegistry.set(cleanId, key);
   }
 
   /**
-   * Unregisters/revokes an account's MPC signing key.
+   * Persists an active MPC threshold key to PostgreSQL (`mpc_keys`) with encrypted Share 1 & Share 2,
+   * and updates the warm registry. Share 3 is never stored in the database.
+   */
+  public async persistMpcKey(
+    key: MpcThresholdKey,
+    meta?: MpcKeyPersistenceMeta
+  ): Promise<{ persisted: boolean; error?: string }> {
+    this.registerMpcKey(key);
+    return saveMpcKeyToDb(
+      key,
+      (plainHex) => this.engine.getKeyStore().encryptShare(plainHex),
+      meta
+    );
+  }
+
+  /**
+   * Unregisters/revokes an account's MPC signing key in memory and schedules DB revocation.
    */
   public unregisterMpcKey(accountId: string): void {
     const cleanId = accountId.trim();
@@ -621,28 +644,94 @@ export class MpcWalletSigningProvider implements IWalletSigningProvider {
       existing.status = 'revoked';
       this.keyRegistry.delete(cleanId);
     }
+    this.revokedAccounts.add(cleanId);
   }
 
   /**
-   * Retrieves registered MPC key metadata.
+   * Revokes an account's MPC signing key in both memory and PostgreSQL (`mpc_keys`).
+   */
+  public async revokeMpcKeyAsync(accountId: string): Promise<void> {
+    const cleanId = accountId.trim();
+    this.unregisterMpcKey(cleanId);
+    await revokeMpcKeyInDb(cleanId);
+  }
+
+  /**
+   * Clears the in-memory warm cache (useful for testing cold-start/restart DB hydration).
+   */
+  public clearWarmCache(): void {
+    this.keyRegistry.clear();
+  }
+
+  /**
+   * Retrieves registered MPC key metadata from warm cache.
+   * For serverless-safe hydration across instances, prefer `getKeyAsync`.
    */
   public getKey(accountId: string): MpcThresholdKey | undefined {
-    return this.keyRegistry.get(accountId.trim());
+    const cleanId = accountId.trim();
+    if (this.revokedAccounts.has(cleanId)) return undefined;
+    return this.keyRegistry.get(cleanId);
   }
 
   /**
-   * Checks if an account is enrolled in MPC and active.
+   * Authoritatively retrieves an MPC key, hydrating from PostgreSQL (`mpc_keys`) on cache miss
+   * and enforcing database revocation state even if a stale warm cache exists.
+   */
+  public async getKeyAsync(accountId: string): Promise<MpcThresholdKey | undefined> {
+    const cleanId = accountId.trim();
+
+    try {
+      const dbResult = await loadMpcKeyFromDb(cleanId, (enc) =>
+        this.engine.getKeyStore().decryptShare(enc)
+      );
+
+      if (dbResult.found) {
+        if (dbResult.revoked || !dbResult.key) {
+          this.keyRegistry.delete(cleanId);
+          this.revokedAccounts.add(cleanId);
+          return undefined;
+        }
+        this.revokedAccounts.delete(cleanId);
+        this.keyRegistry.set(cleanId, dbResult.key);
+        return dbResult.key;
+      }
+    } catch (err) {
+      // Fail closed on decryption/tampering/configuration errors when DB key exists
+      if (
+        err instanceof Error &&
+        (err.message.includes('MPC Configuration Error') ||
+          err.message.includes('MPC Security Exception') ||
+          err.message.includes('Unsupported state or unable to authenticate data'))
+      ) {
+        throw err;
+      }
+    }
+
+    if (this.revokedAccounts.has(cleanId)) {
+      return undefined;
+    }
+
+    const cached = this.keyRegistry.get(cleanId);
+    return cached && cached.status === 'active' ? cached : undefined;
+  }
+
+  /**
+   * Checks if an account is enrolled in MPC and active (hydrating from DB if needed).
    */
   public async canSign(accountId: string): Promise<boolean> {
-    const key = this.keyRegistry.get(accountId.trim());
-    return Boolean(key && key.status === 'active');
+    try {
+      const key = await this.getKeyAsync(accountId);
+      return Boolean(key && key.status === 'active');
+    } catch {
+      return false;
+    }
   }
 
   /**
-   * Returns public key details for the account.
+   * Returns public key details for the account (hydrating from DB if needed).
    */
   public async getPublicKey(accountId: string): Promise<SignerPublicKeyInfo> {
-    const key = this.keyRegistry.get(accountId.trim());
+    const key = await this.getKeyAsync(accountId);
     if (!key || key.status !== 'active') {
       throw new Error(`[MPC Exception] No active MPC key configured for account "${accountId}".`);
     }
@@ -656,14 +745,14 @@ export class MpcWalletSigningProvider implements IWalletSigningProvider {
 
   /**
    * Signs a Hedera TransferTransaction using 2-of-3 MPC threshold signing.
-   * Verifies account payer matching and on-chain Mirror Node key structure compatibility.
+   * Hydrates encrypted shares from PostgreSQL when needed and verifies Mirror Node key authorization.
    */
   public async signTransaction(
     accountId: string,
     transaction: TransferTransaction
   ): Promise<TransferTransaction> {
     const cleanId = accountId.trim();
-    const key = this.keyRegistry.get(cleanId);
+    const key = await this.getKeyAsync(cleanId);
 
     if (!key || key.status !== 'active') {
       throw new Error(`[MPC Security Exception] No active MPC signer configured for account "${cleanId}".`);

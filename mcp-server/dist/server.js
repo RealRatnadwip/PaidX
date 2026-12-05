@@ -46,9 +46,46 @@ exports.MAX_REQUEST_SIZE_BYTES = 2 * 1024 * 1024; // 2MB limit
 exports.SESSION_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours durable session TTL
 exports.TOKEN_CACHE_TTL_MS = 10 * 1000; // 10 seconds TTL for token verification cache
 // Cryptographic Secret for Stateless Serverless Sessions & OAuth Tokens
-const SESSION_SECRET = process.env.MCP_SESSION_SECRET ||
-    process.env.SUPABASE_SECRET_KEY ||
-    'paidx_mcp_durable_session_signing_secret_v1';
+function resolveSessionSecret() {
+    const configured = process.env.MCP_SESSION_SECRET ||
+        process.env.INTERNAL_MCP_SECRET ||
+        process.env.SUPABASE_SECRET_KEY;
+    if (configured && configured.trim().length > 0) {
+        return configured.trim();
+    }
+    if (process.env.NODE_ENV === 'production') {
+        throw new Error('[MCP Security Error] MCP_SESSION_SECRET (or SUPABASE_SECRET_KEY) must be configured in production.');
+    }
+    // Dev/test-only fallback so local unit tests run without production secrets
+    return 'paidx_mcp_dev_test_session_secret';
+}
+const SESSION_SECRET = resolveSessionSecret();
+function getBackendOAuthUrl(backendUrl = getBackendUrl()) {
+    return backendUrl.replace(/\/api\/mcp\/?$/, '/api/mcp/oauth');
+}
+async function callBackendOAuthStore(payload, backendUrl = getBackendUrl()) {
+    try {
+        const res = await fetch(getBackendOAuthUrl(backendUrl), {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'x-paidx-mcp-secret': SESSION_SECRET,
+            },
+            body: JSON.stringify(payload),
+        });
+        if (res.status === 404 || res.status === 401) {
+            return { supported: false };
+        }
+        if (!res.ok) {
+            return { supported: false };
+        }
+        const data = await res.json();
+        return { supported: true, data };
+    }
+    catch {
+        return { supported: false };
+    }
+}
 // In-memory active stores (fast cache for local/warm execution)
 exports.sessions = new Map();
 exports.sseLegacyTransports = new Map();
@@ -474,6 +511,17 @@ async function validateAuthHeader(authHeader, backendUrl = getBackendUrl(), orig
             };
         }
         const mappedAgentToken = oauthCheck.payload.agentToken;
+        // Check persistent token revocation store across serverless instances
+        const revokeProbe = await callBackendOAuthStore({ action: 'is_token_revoked', tokenId: oauthCheck.payload.tokenId }, backendUrl);
+        if (revokeProbe.supported && revokeProbe.data?.revoked) {
+            const revErr = 'OAuth token has been revoked';
+            return {
+                valid: false,
+                error: revErr,
+                code: -32001,
+                wwwAuthHeader: getWwwAuthenticateHeader(origin, revErr),
+            };
+        }
         const backendCheck = await validateAgentTokenWithBackend(mappedAgentToken, backendUrl);
         if (!backendCheck.valid) {
             return {
@@ -727,6 +775,7 @@ async function handleClientRegistration(req, res) {
         client_id_issued_at: issuedAt,
     };
     exports.registeredClients.set(clientId, clientInfo);
+    await callBackendOAuthStore({ action: 'register_client', client: clientInfo });
     res.writeHead(201, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
@@ -912,6 +961,20 @@ async function handleOAuthAuthorize(req, res) {
             agentToken: formattedToken,
             scope,
         });
+        // Persist authorization code state for atomic single-use consumption across instances
+        const decodedAuthCode = verifyAuthorizationCode(code);
+        if (decodedAuthCode.valid && decodedAuthCode.payload) {
+            await callBackendOAuthStore({
+                action: 'store_auth_code',
+                codeId: decodedAuthCode.payload.codeId,
+                clientId,
+                redirectUri,
+                codeChallenge,
+                codeChallengeMethod,
+                scope,
+                expiresAt: decodedAuthCode.payload.createdAt + 10 * 60 * 1000,
+            });
+        }
         if (req.headers.accept?.includes('application/json')) {
             const target = redirectUri
                 ? `${redirectUri}?code=${encodeURIComponent(code)}${state ? `&state=${encodeURIComponent(state)}` : ''}`
@@ -999,7 +1062,19 @@ async function handleOAuthToken(req, res) {
             }));
             return;
         }
-        // Mark code as redeemed to prevent replay attacks
+        // Mark code as redeemed atomically (DB + local replay cache)
+        const consumeRes = await callBackendOAuthStore({
+            action: 'consume_auth_code',
+            codeId: payload.codeId,
+        });
+        if (consumeRes.supported && !consumeRes.data?.consumed) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                error: 'invalid_grant',
+                error_description: consumeRes.data?.reason || 'Authorization code has already been redeemed',
+            }));
+            return;
+        }
         exports.usedAuthorizationCodes.add(payload.codeId);
         // Issue tokens mapped to validated agent token
         const tokens = generateOAuthTokens(payload.agentToken, clientId, payload.scope);
@@ -1030,6 +1105,18 @@ async function handleOAuthToken(req, res) {
             return;
         }
         const payload = verification.payload;
+        const revokeProbe = await callBackendOAuthStore({
+            action: 'is_token_revoked',
+            tokenId: payload.tokenId,
+        });
+        if (revokeProbe.supported && revokeProbe.data?.revoked) {
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({
+                error: 'invalid_grant',
+                error_description: 'OAuth refresh token has been revoked',
+            }));
+            return;
+        }
         const tokens = generateOAuthTokens(payload.agentToken, payload.clientId, payload.scope);
         res.writeHead(200, {
             'Content-Type': 'application/json',
@@ -1068,13 +1155,27 @@ async function handleOAuthRevoke(req, res) {
     if (token) {
         if (token.startsWith('paidx_oat_')) {
             const resVal = verifyOAuthAccessToken(token);
-            if (resVal.payload)
+            if (resVal.payload) {
                 exports.revokedTokenIds.add(resVal.payload.tokenId);
+                await callBackendOAuthStore({
+                    action: 'revoke_token',
+                    tokenId: resVal.payload.tokenId,
+                    tokenType: 'access',
+                    expiresAt: resVal.payload.expiresAt,
+                });
+            }
         }
         else if (token.startsWith('paidx_ort_')) {
             const resVal = verifyOAuthRefreshToken(token);
-            if (resVal.payload)
+            if (resVal.payload) {
                 exports.revokedTokenIds.add(resVal.payload.tokenId);
+                await callBackendOAuthStore({
+                    action: 'revoke_token',
+                    tokenId: resVal.payload.tokenId,
+                    tokenType: 'refresh',
+                    expiresAt: resVal.payload.expiresAt,
+                });
+            }
         }
     }
     res.writeHead(200, { 'Content-Type': 'application/json' });

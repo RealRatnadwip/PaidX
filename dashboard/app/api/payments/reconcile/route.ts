@@ -24,9 +24,9 @@ export async function POST(req: NextRequest) {
     const supabase = createServerSupabaseClient();
     let query = supabase
       .from('agent_payments')
-      .select('*, agent_connections(*)')
+      .select('*, agent_connections(*, wallets(*))')
       .eq('user_id', user.id)
-      .in('status', ['uncertain', 'submitting', 'reserved']);
+      .in('status', ['uncertain', 'submitting', 'signing', 'submitted', 'reserved']);
 
     if (paymentId) {
       query = query.eq('id', paymentId);
@@ -41,10 +41,10 @@ export async function POST(req: NextRequest) {
 
     for (const payment of pendingPayments || []) {
       if (!payment.tx_id) {
-        // Check if reservation expired
-        const createdAt = new Date(payment.created_at).getTime();
+        // Check if interrupted execution or reservation expired based on last update/creation
+        const lastActivityAt = new Date(payment.updated_at || payment.created_at).getTime();
         const tenMinutes = 10 * 60 * 1000;
-        if (Date.now() - createdAt > tenMinutes) {
+        if (Date.now() - lastActivityAt > tenMinutes) {
           await releaseFailedReservation(payment.reservation_id || undefined, 'Payment expired without transaction broadcast');
           await supabase
             .from('agent_payments')
@@ -71,6 +71,11 @@ export async function POST(req: NextRequest) {
             atomicAmount: payment.amount_atomic,
           });
 
+          const payerAddress =
+            payment.agent_connections?.wallets?.address ||
+            payment.agent_connections?.wallet_id ||
+            'unknown';
+
           // Check if HCS audit event was published
           let topicId = payment.hcs_topic_id;
           let seqNum = payment.hcs_sequence_number;
@@ -80,7 +85,7 @@ export async function POST(req: NextRequest) {
               event: {
                 event: 'X402_WALLET_PAYMENT_SETTLED',
                 agentId: payment.agent_id,
-                payer: payment.agent_connections?.wallet_id || 'unknown',
+                payer: payerAddress,
                 recipient: payment.recipient,
                 amountAtomic: payment.amount_atomic,
                 amountDisplay: payment.amount_display,

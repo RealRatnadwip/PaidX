@@ -288,16 +288,25 @@ export async function orchestrateAgentPayment(
       };
     }
 
-    if (approvedPayment.status === 'submitting' || approvedPayment.status === 'signing' || approvedPayment.status === 'submitted') {
+    if (
+      approvedPayment.status === 'submitting' ||
+      approvedPayment.status === 'signing' ||
+      approvedPayment.status === 'submitted' ||
+      approvedPayment.status === 'uncertain'
+    ) {
       return {
         success: false,
-        status: 'failed',
+        paymentId: approvedPayment.id,
+        status: approvedPayment.status === 'uncertain' ? 'uncertain' : 'failed',
         recipient,
         amount: atomicAmount,
         amountDisplay,
         asset: tokenConfig.symbol,
         network,
-        error: 'CONCURRENT_EXECUTION: Payment is already in-flight or being processed (409 Conflict).',
+        error:
+          approvedPayment.status === 'uncertain'
+            ? 'CONCURRENT_EXECUTION: Payment settlement outcome is uncertain. Reconcile against Mirror Node before retrying.'
+            : 'CONCURRENT_EXECUTION: Payment is already in-flight or being processed (409 Conflict).',
       };
     }
 
@@ -435,7 +444,11 @@ export async function orchestrateAgentPayment(
     // 9. Atomic CAS (Compare-And-Swap) to claim execution and reject simultaneous concurrent executions
     const { data: claimedPayment, error: claimError } = await supabase
       .from('agent_payments')
-      .update({ status: 'submitting', updated_at: new Date().toISOString() })
+      .update({
+        status: 'submitting',
+        reservation_id: reservationId || approvedPayment.reservation_id || null,
+        updated_at: new Date().toISOString(),
+      })
       .eq('id', input.existingPaymentId)
       .eq('status', 'approved')
       .select()
@@ -554,8 +567,19 @@ export async function orchestrateAgentPayment(
     if (reservationId) {
       await releaseFailedReservation(reservationId, msg);
     }
+    if (input.existingPaymentId) {
+      await supabase
+        .from('agent_payments')
+        .update({
+          status: 'failed',
+          failure_reason: `Facilitator check failed: ${msg}`,
+          updated_at: new Date().toISOString(),
+        })
+        .eq('id', input.existingPaymentId);
+    }
     return {
       success: false,
+      ...(input.existingPaymentId ? { paymentId: input.existingPaymentId } : {}),
       status: 'failed',
       recipient,
       amount: atomicAmount,
@@ -680,9 +704,18 @@ export async function orchestrateAgentPayment(
       const errStr = (settleResult.error || '').toLowerCase();
       const isUncertain =
         errStr.includes('timeout') ||
+        errStr.includes('timed out') ||
         errStr.includes('network error') ||
         errStr.includes('unreachable') ||
-        errStr.includes('connection');
+        errStr.includes('connection') ||
+        errStr.includes('fetch failed') ||
+        errStr.includes('econnreset') ||
+        errStr.includes('etimedout') ||
+        errStr.includes('socket hang up') ||
+        errStr.includes('abort') ||
+        errStr.includes('http 502') ||
+        errStr.includes('http 503') ||
+        errStr.includes('http 504');
 
       if (isUncertain) {
         // PRESERVE UNCERTAIN STATE: Never release a reservation while settlement is uncertain!
@@ -724,6 +757,8 @@ export async function orchestrateAgentPayment(
         .from('agent_payments')
         .update({
           status: 'uncertain',
+          tx_id: finalTxId,
+          hashscan_url: finalHashScanUrl,
           failure_reason: 'Mirror Node consensus polling timed out before transaction appeared.',
           updated_at: new Date().toISOString(),
         })

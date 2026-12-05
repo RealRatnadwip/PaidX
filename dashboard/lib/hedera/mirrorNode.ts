@@ -9,6 +9,13 @@ export function getMirrorNodeBaseUrl(): string {
   return (process.env.HEDERA_MIRROR_NODE_URL || DEFAULT_MIRROR_NODE_URL).replace(/\/$/, '');
 }
 
+export interface MirrorKeyStructure {
+  _type?: string;
+  key?: string;
+  keys?: MirrorKeyStructure[];
+  threshold?: number;
+}
+
 export interface MirrorAccount {
   account: string;
   alias: string | null;
@@ -20,10 +27,8 @@ export interface MirrorAccount {
   };
   deleted: boolean;
   evm_address: string;
-  key: {
-    _type: string;
-    key: string;
-  } | null;
+  memo?: string;
+  key: MirrorKeyStructure | null;
 }
 
 export interface MirrorAccountBalance {

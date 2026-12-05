@@ -1,12 +1,15 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuthenticatedUser } from '@/lib/server/auth';
 import { defaultMpcEngine, defaultMpcSigner, type MpcShare } from '@/lib/hedera/signing/mpcSigner';
+import { verifyPasskeyAuthorizationOrThrow } from '@/lib/auth/passkey';
+import { createServerSupabaseClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * POST /api/mpc/recover
- * Verifies key recovery and proactive share rotation using User Recovery Share (Share 3).
+ * Verifies key recovery and proactive share rotation using User Recovery Share (Share 3)
+ * and server-verified WebAuthn authorization.
  */
 export async function POST(req: NextRequest) {
   try {
@@ -14,16 +17,36 @@ export async function POST(req: NextRequest) {
     if (auth.errorResponse) {
       return auth.errorResponse;
     }
+    const user = auth.user;
 
-    const body = await req.json();
-    const { action, accountId, userRecoveryShare } = body;
+    const body = await req.json().catch(() => ({}));
+    const { action, accountId, userRecoveryShare, passkeyAssertion } = body;
 
-    if (!accountId) {
+    if (!accountId || typeof accountId !== 'string') {
       return NextResponse.json({ error: 'accountId is required' }, { status: 400 });
     }
 
     const cleanId = accountId.trim();
-    const existingKey = defaultMpcSigner.getKey(cleanId);
+
+    // 1. Verify wallet ownership
+    const supabase = createServerSupabaseClient();
+    const { data: wallet } = await supabase
+      .from('wallets')
+      .select('id, user_id, address')
+      .eq('address', cleanId)
+      .maybeSingle();
+
+    if (wallet && (wallet as any).user_id !== user.id) {
+      return NextResponse.json(
+        { error: 'Forbidden: Wallet does not belong to authenticated user.' },
+        { status: 403 }
+      );
+    }
+
+    // 2. Require server-verified WebAuthn assertion for recovery & rotation
+    await verifyPasskeyAuthorizationOrThrow(user.id, passkeyAssertion);
+
+    const existingKey = await defaultMpcSigner.getKeyAsync(cleanId);
     if (!existingKey) {
       return NextResponse.json({ error: `No active MPC key found for account "${cleanId}"` }, { status: 404 });
     }
@@ -32,9 +55,9 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'userRecoveryShare is required' }, { status: 400 });
     }
 
-    // 1. Action: Test Recovery
+    // 3. Action: Test Recovery
     if (action === 'test_recovery' || !action) {
-      const recoveredScalarHex = defaultMpcEngine.recoverKeyWithUserShare(
+      defaultMpcEngine.recoverKeyWithUserShare(
         existingKey,
         userRecoveryShare as MpcShare
       );
@@ -48,10 +71,14 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // 2. Action: Proactive Share Rotation
+    // 4. Action: Proactive Share Rotation (requires verified Share 3 first)
     if (action === 'rotate') {
+      defaultMpcEngine.recoverKeyWithUserShare(existingKey, userRecoveryShare as MpcShare);
       const rotatedKey = defaultMpcEngine.rotateThresholdShares(existingKey);
-      defaultMpcSigner.registerMpcKey(rotatedKey);
+      await defaultMpcSigner.persistMpcKey(rotatedKey, {
+        userId: user.id,
+        walletId: (wallet as any)?.id || null,
+      });
 
       return NextResponse.json({
         success: true,
@@ -67,6 +94,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Unknown action: ${action}` }, { status: 400 });
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Server error';
-    return NextResponse.json({ error: msg }, { status: 500 });
+    const isSecurity =
+      msg.includes('Security Invariant') ||
+      msg.includes('Passkey Security Exception') ||
+      msg.includes('MPC Security Exception');
+    return NextResponse.json({ error: msg }, { status: isSecurity ? 403 : 500 });
   }
 }

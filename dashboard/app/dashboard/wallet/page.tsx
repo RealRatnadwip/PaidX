@@ -7,6 +7,8 @@ import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { Modal } from '@/components/ui/Modal';
 import { getRealUserSession, UserSession } from '@/lib/auth';
+import { createBrowserSupabaseClient } from '@/lib/supabase/client';
+import { obtainPasskeyAssertion } from '@/lib/auth/passkeyClient';
 import { CHAIN_ID, EXPLORER_URL, getExplorerTxUrl, getExplorerAddressUrl, truncateAddress } from '@/lib/base';
 import { getBrowserPublicClient, getBrowserWalletClient } from '@/lib/chain';
 import { SUPPORTED_TOKENS, SupportedTokenSymbol, FAUCET_CONFIG } from '@/lib/tokens';
@@ -80,15 +82,25 @@ export default function ConsoleWalletPage() {
   const [recoveryError, setRecoveryError] = useState<string | null>(null);
   const [recoverySuccessMessage, setRecoverySuccessMessage] = useState<string | null>(null);
 
+  const getAccessToken = useCallback(async (): Promise<string | null> => {
+    const supabase = createBrowserSupabaseClient();
+    const { data } = await supabase.auth.getSession();
+    return data?.session?.access_token || null;
+  }, []);
+
   const fetchHederaWallet = useCallback(async () => {
     try {
-      const res = await fetch('/api/wallets/hedera');
+      const token = await getAccessToken();
+      if (!token) return;
+      const res = await fetch('/api/wallets/hedera', {
+        headers: { Authorization: `Bearer ${token}` },
+      });
       const data = await res.json();
       if (data?.wallet) {
         setHederaWallet(data.wallet);
       }
     } catch {}
-  }, []);
+  }, [getAccessToken]);
 
   const handleRotateMpcShares = async () => {
     if (!hederaWallet?.address) return;
@@ -96,16 +108,20 @@ export default function ConsoleWalletPage() {
     setRotationResult(null);
 
     try {
+      const token = await getAccessToken();
+      if (!token) throw new Error('Authentication session required.');
+
+      const passkeyAssertion = await obtainPasskeyAssertion(token);
+
       const res = await fetch('/api/wallets/mpc/rotate', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           accountId: hederaWallet.address,
-          passkeyProof: {
-            verified: true,
-            credentialId: 'passkey_active_hardware',
-            authMethod: 'passkey',
-          },
+          passkeyAssertion,
         }),
       });
 
@@ -138,17 +154,21 @@ export default function ConsoleWalletPage() {
         throw new Error('Recovery share must be valid JSON.');
       }
 
+      const token = await getAccessToken();
+      if (!token) throw new Error('Authentication session required.');
+
+      const passkeyAssertion = await obtainPasskeyAssertion(token);
+
       const res = await fetch('/api/wallets/mpc/recover', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
         body: JSON.stringify({
           accountId: hederaWallet.address,
           userRecoveryShare: parsedShare,
-          passkeyProof: {
-            verified: true,
-            credentialId: 'passkey_active_hardware',
-            authMethod: 'passkey',
-          },
+          passkeyAssertion,
         }),
       });
 
