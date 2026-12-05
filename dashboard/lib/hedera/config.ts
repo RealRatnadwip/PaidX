@@ -16,6 +16,7 @@ export function validateHederaRuntimeConfig(options?: {
   requireFacilitator?: boolean;
   requireHcsTopic?: boolean;
   requireMpcKey?: boolean;
+  requireMcpSessionSecret?: boolean;
 }): HederaConfigValidation {
   const missing: string[] = [];
   const invalid: string[] = [];
@@ -25,6 +26,7 @@ export function validateHederaRuntimeConfig(options?: {
   const reqFac = options?.requireFacilitator ?? true;
   const reqHcs = options?.requireHcsTopic ?? false;
   const reqMpc = options?.requireMpcKey ?? true;
+  const reqMcpSecret = options?.requireMcpSessionSecret ?? process.env.NODE_ENV === 'production';
 
   const opId = process.env.HEDERA_OPERATOR_ID?.trim();
   const opKey = process.env.HEDERA_OPERATOR_KEY?.trim();
@@ -83,8 +85,11 @@ export function validateHederaRuntimeConfig(options?: {
     invalid.push('HEDERA_USDC_TOKEN_ID');
   }
 
-  if (!process.env.MCP_SESSION_SECRET && process.env.NODE_ENV === 'production') {
-    warnings.push('MCP_SESSION_SECRET is not explicitly set; falling back to SUPABASE_SECRET_KEY.');
+  const mcpSessionSecret = process.env.MCP_SESSION_SECRET?.trim();
+  if (reqMcpSecret && !mcpSessionSecret) {
+    missing.push('MCP_SESSION_SECRET');
+  } else if (!mcpSessionSecret) {
+    warnings.push('MCP_SESSION_SECRET is not set; internal /api/mcp/oauth persistence will fail closed.');
   }
 
   return {
