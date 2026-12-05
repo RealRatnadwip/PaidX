@@ -16,6 +16,9 @@ export type Database = {
           email: string | null;
           phone: string | null;
           role: string;
+          currency_preference: string;
+          ens_name: string | null;
+          ens_verified_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -25,6 +28,9 @@ export type Database = {
           email?: string | null;
           phone?: string | null;
           role?: string;
+          currency_preference?: string;
+          ens_name?: string | null;
+          ens_verified_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -34,6 +40,9 @@ export type Database = {
           email?: string | null;
           phone?: string | null;
           role?: string;
+          currency_preference?: string;
+          ens_name?: string | null;
+          ens_verified_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -697,12 +706,268 @@ export type Database = {
           }
         ];
       };
+      p2p_transfers: {
+        Row: {
+          id: string;
+          idempotency_key: string;
+          submit_idempotency_key: string | null;
+          sender_user_id: string;
+          sender_address: string;
+          recipient_user_id: string | null;
+          recipient_input: string;
+          recipient_ens_name: string | null;
+          recipient_address: string;
+          ens_network: string | null;
+          ens_verified: boolean;
+          ens_resolved_via: string | null;
+          chain_id: number;
+          token_address: string;
+          amount: string;
+          mode: 'direct_tx' | 'eip3009_relayed';
+          status: 'created' | 'reserved' | 'awaiting_signature' | 'submitted' | 'uncertain' | 'confirmed' | 'failed' | 'expired';
+          limit_state: 'none' | 'reserved' | 'committed' | 'released';
+          nonce: string | null;
+          valid_after: string | null;
+          valid_before: string | null;
+          tx_hash: string | null;
+          block_number: number | null;
+          note: string | null;
+          failure_reason: string | null;
+          confirmed_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          idempotency_key: string;
+          submit_idempotency_key?: string | null;
+          sender_user_id: string;
+          sender_address: string;
+          recipient_user_id?: string | null;
+          recipient_input: string;
+          recipient_ens_name?: string | null;
+          recipient_address: string;
+          ens_network?: string | null;
+          ens_verified?: boolean;
+          ens_resolved_via?: string | null;
+          chain_id?: number;
+          token_address?: string;
+          amount: string;
+          mode: 'direct_tx' | 'eip3009_relayed';
+          status?: 'created' | 'reserved' | 'awaiting_signature' | 'submitted' | 'uncertain' | 'confirmed' | 'failed' | 'expired';
+          limit_state?: 'none' | 'reserved' | 'committed' | 'released';
+          nonce?: string | null;
+          valid_after?: string | null;
+          valid_before?: string | null;
+          tx_hash?: string | null;
+          block_number?: number | null;
+          note?: string | null;
+          failure_reason?: string | null;
+          confirmed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          idempotency_key?: string;
+          submit_idempotency_key?: string | null;
+          sender_user_id?: string;
+          sender_address?: string;
+          recipient_user_id?: string | null;
+          recipient_input?: string;
+          recipient_ens_name?: string | null;
+          recipient_address?: string;
+          ens_network?: string | null;
+          ens_verified?: boolean;
+          ens_resolved_via?: string | null;
+          chain_id?: number;
+          token_address?: string;
+          amount?: string;
+          mode?: 'direct_tx' | 'eip3009_relayed';
+          status?: 'created' | 'reserved' | 'awaiting_signature' | 'submitted' | 'uncertain' | 'confirmed' | 'failed' | 'expired';
+          limit_state?: 'none' | 'reserved' | 'committed' | 'released';
+          nonce?: string | null;
+          valid_after?: string | null;
+          valid_before?: string | null;
+          tx_hash?: string | null;
+          block_number?: number | null;
+          note?: string | null;
+          failure_reason?: string | null;
+          confirmed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      p2p_payees: {
+        Row: {
+          id: string;
+          user_id: string;
+          ens_name: string | null;
+          address: string;
+          label: string | null;
+          avatar_url: string | null;
+          last_sent_at: string | null;
+          send_count: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          ens_name?: string | null;
+          address: string;
+          label?: string | null;
+          avatar_url?: string | null;
+          last_sent_at?: string | null;
+          send_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          ens_name?: string | null;
+          address?: string;
+          label?: string | null;
+          avatar_url?: string | null;
+          last_sent_at?: string | null;
+          send_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      p2p_limits: {
+        Row: {
+          user_id: string;
+          daily_limit: string;
+          per_tx_limit: string;
+          spent_today: string;
+          reserved_amount: string;
+          period_start: string;
+          updated_at: string;
+        };
+        Insert: {
+          user_id: string;
+          daily_limit?: string;
+          per_tx_limit?: string;
+          spent_today?: string;
+          reserved_amount?: string;
+          period_start?: string;
+          updated_at?: string;
+        };
+        Update: {
+          user_id?: string;
+          daily_limit?: string;
+          per_tx_limit?: string;
+          spent_today?: string;
+          reserved_amount?: string;
+          period_start?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      p2p_rate_limits: {
+        Row: {
+          rate_key: string;
+          window_start: string;
+          request_count: number;
+          updated_at: string;
+        };
+        Insert: {
+          rate_key: string;
+          window_start?: string;
+          request_count?: number;
+          updated_at?: string;
+        };
+        Update: {
+          rate_key?: string;
+          window_start?: string;
+          request_count?: number;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      audit_log: {
+        Row: {
+          id: string;
+          actor_id: string | null;
+          action: string;
+          entity: string;
+          entity_id: string | null;
+          meta: Json | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          actor_id?: string | null;
+          action: string;
+          entity: string;
+          entity_id?: string | null;
+          meta?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          actor_id?: string | null;
+          action?: string;
+          entity?: string;
+          entity_id?: string | null;
+          meta?: Json | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
     };
     Views: {
       [_ in never]: never;
     };
     Functions: {
-      [_ in never]: never;
+      check_p2p_rate_limit: {
+        Args: {
+          p_rate_key: string;
+          p_max_requests: number;
+          p_window_seconds: number;
+        };
+        Returns: Json;
+      };
+      reserve_p2p_limit: {
+        Args: {
+          p_user_id: string;
+          p_amount: string;
+          p_default_daily_limit?: string;
+          p_default_per_tx_limit?: string;
+        };
+        Returns: Json;
+      };
+      commit_p2p_limit: {
+        Args: {
+          p_user_id: string;
+          p_amount: string;
+        };
+        Returns: Json;
+      };
+      release_p2p_limit: {
+        Args: {
+          p_user_id: string;
+          p_amount: string;
+        };
+        Returns: Json;
+      };
+      upsert_p2p_payee: {
+        Args: {
+          p_user_id: string;
+          p_address: string;
+          p_ens_name?: string | null;
+          p_label?: string | null;
+          p_avatar_url?: string | null;
+        };
+        Returns: undefined;
+      };
     };
     Enums: {
       [_ in never]: never;

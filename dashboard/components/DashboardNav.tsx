@@ -19,6 +19,8 @@ import {
   ShieldCheck,
   Bot,
   Wallet,
+  Send,
+  QrCode,
   Menu,
   X,
   ChevronRight,
@@ -49,6 +51,8 @@ export function DashboardNav({ session, children }: DashboardNavProps) {
   const userNavItems = [
     { label: 'Overview', href: '/dashboard', icon: LayoutDashboard },
     { label: 'Wallet', href: '/dashboard/wallet', icon: Wallet },
+    { label: 'Send', href: '/dashboard/send', icon: Send },
+    { label: 'Receive', href: '/dashboard/receive', icon: QrCode },
     { label: 'Cards & Limits', href: '/dashboard/cards', icon: CreditCard },
     { label: 'Agent Wallet', href: '/dashboard/agents', icon: Bot },
     { label: 'Transactions', href: '/dashboard/transactions', icon: DollarSign },

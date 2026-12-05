@@ -1,0 +1,46 @@
+name: paidx_mobile
+description: PaidX Console mobile WebView application (Android-first, iOS-compatible).
+publish_to: 'none'
+version: 1.0.1+2
+
+environment:
+  sdk: '>=3.4.0 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_inappwebview: ^6.1.5
+  connectivity_plus: ^6.1.0
+  url_launcher: ^6.3.1
+  nfc_manager: ^3.5.0
+  flutter_native_splash: ^2.4.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: "launcher_icon"
+  ios: true
+  image_path: "assets/icon/icon.png"
+  min_sdk_android: 21
+  remove_alpha_ios: true
+  adaptive_icon_background: "assets/icon/icon_background.png"
+  adaptive_icon_foreground: "assets/icon/icon_foreground.png"
+  adaptive_icon_monochrome: "assets/icon/icon_monochrome.png"
+
+flutter_native_splash:
+  color: "#1453D5"
+  image: assets/splash/splash_logo.png
+  android_12:
+    color: "#1453D5"
+    image: assets/splash/splash_logo_android12.png
+    icon_background_color: "#1453D5"
+  ios: true
+  fullscreen: false
+  android_gravity: center
+  ios_content_mode: center
+
+flutter:
+  uses-material-design: true
