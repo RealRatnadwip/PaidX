@@ -3,6 +3,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import Link from 'next/link';
 import { PaidXLogo } from '@/components/ui/PaidXLogo';
+import { RecoveryQueuePanel } from '@/components/admin/RecoveryQueuePanel';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Badge } from '@/components/ui/Badge';
@@ -44,6 +45,8 @@ export default function AdminDashboardPage() {
 
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [isAuthorized, setIsAuthorized] = useState(false);
+  const [recoveryOperatorRole, setRecoveryOperatorRole] = useState<'super_admin' | 'supervisor' | null>(null);
+  const [adminTab, setAdminTab] = useState<'merchants' | 'recovery'>('merchants');
   const [authError, setAuthError] = useState<string | null>(null);
 
   const [merchants, setMerchants] = useState<MerchantRecord[]>([]);
@@ -66,6 +69,24 @@ export default function AdminDashboardPage() {
         setAuthError('You must sign in to access the protocol admin console.');
         setIsAuthorized(false);
         return;
+      }
+
+      const { data: authSession } = await supabase.auth.getSession();
+      const bearer = authSession.session?.access_token;
+      if (bearer) {
+        try {
+          const recRes = await fetch('/api/admin/recovery-requests', {
+            headers: { Authorization: `Bearer ${bearer}` },
+          });
+          if (recRes.ok) {
+            const recData = await recRes.json();
+            if (recData.operatorRole) {
+              setRecoveryOperatorRole(recData.operatorRole);
+            }
+          }
+        } catch {
+          // Ignore if recovery DB is not configured yet
+        }
       }
 
       // Check profiles.role === 'admin'
@@ -312,7 +333,7 @@ export default function AdminDashboardPage() {
     );
   }
 
-  if (!isAuthorized) {
+  if (!isAuthorized && !recoveryOperatorRole) {
     return (
       <div className="min-h-screen bg-[#F6F7FC] dark:bg-[#050B1B] text-[#334155] dark:text-[#A9B9D5] flex items-center justify-center p-4 font-archivo">
         <div className="max-w-md w-full p-8 bg-white dark:bg-[#09152D] rounded-[24px] border border-[#E2E8F0] dark:border-white/10 shadow-[0_4px_20px_-2px_rgba(17,24,39,0.05)] text-center space-y-5">
@@ -366,9 +387,40 @@ export default function AdminDashboardPage() {
 
           <div className="flex items-center gap-2 text-xs font-mono bg-white dark:bg-[#09152D] border border-[#E2E8F0] dark:border-white/10 px-3.5 py-2 rounded-xl text-[#111111] dark:text-[#F5F8FF] shadow-sm">
             <ShieldCheck className="w-4 h-4 text-[#10B981]" />
-            <span>Admin: {truncateAddress(connectedAddress)}</span>
+            <span>
+              {connectedAddress
+                ? `Admin: ${truncateAddress(connectedAddress)}`
+                : `Role: ${recoveryOperatorRole}`}
+            </span>
           </div>
         </div>
+
+        {/* Admin Section Tabs */}
+        <div className="flex flex-wrap gap-2">
+          {isAuthorized && (
+            <Button
+              size="sm"
+              variant={adminTab === 'merchants' ? 'primary' : 'outline'}
+              onClick={() => setAdminTab('merchants')}
+            >
+              Merchant Registry
+            </Button>
+          )}
+          {recoveryOperatorRole && (
+            <Button
+              size="sm"
+              variant={adminTab === 'recovery' || !isAuthorized ? 'primary' : 'outline'}
+              onClick={() => setAdminTab('recovery')}
+            >
+              Recovery &amp; Support
+            </Button>
+          )}
+        </div>
+
+        {(adminTab === 'recovery' || !isAuthorized) && recoveryOperatorRole ? (
+          <RecoveryQueuePanel />
+        ) : (
+          <>
 
         {/* Action Feedback Banner */}
         {actionFeedback && (
@@ -526,6 +578,8 @@ export default function AdminDashboardPage() {
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
     </div>
   );
