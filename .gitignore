@@ -88,3 +88,6 @@ supabase/.branches/
 v1-images/
 prompts/
 docs-system/
+
+# Isolated PaidX Ops (Frontend, Backend, Recovery env & docs)
+paidx-ops/
