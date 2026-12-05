@@ -26,8 +26,9 @@ cache/
 *.cert
 
 # Hardware / Embedded (ESP32, Arduino, PlatformIO)
-*secrets.h
 paidx_secrets.h
+esp/paidx_secrets.h
+*secrets.h
 esp/*secrets.h
 .pio/
 .pioenvs/
