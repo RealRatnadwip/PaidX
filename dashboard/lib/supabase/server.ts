@@ -1,7 +1,6 @@
 import 'server-only';
 import { createClient } from '@supabase/supabase-js';
 import type { Database } from './types';
-import { getNeonDatabaseClient } from '@/lib/db/neonAdapter';
 
 // Hard runtime guard against bundling in client context
 if (typeof window !== 'undefined') {
@@ -15,21 +14,13 @@ export function setTestSupabaseClient(mock: any) {
 }
 
 /**
- * Creates an authoritative server-only database client.
- * 
- * When DATABASE_URL is configured (via Neon Postgres), queries run directly
- * against Neon Postgres using '@neondatabase/serverless'.
- * 
+ * Creates an authoritative server-only Supabase client.
+ *
  * If testSupabaseClient is active (in unit tests), the mock is returned.
  */
 export function createServerSupabaseClient() {
   if (testSupabaseClient) {
     return testSupabaseClient;
-  }
-
-  // Only use Neon Postgres if explicitly enabled via USE_NEON_DB='true'
-  if (process.env.USE_NEON_DB === 'true' && (process.env.DATABASE_URL || process.env.DATABASE_URL_UNPOOLED)) {
-    return getNeonDatabaseClient();
   }
 
   const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL || 'https://placeholder.supabase.co';
@@ -39,7 +30,7 @@ export function createServerSupabaseClient() {
     'sb_secret_placeholder_for_build';
 
   if (!process.env.NEXT_PUBLIC_SUPABASE_URL || (!process.env.SUPABASE_SECRET_KEY && !process.env.SUPABASE_SERVICE_ROLE_KEY)) {
-    if (process.env.NODE_ENV === 'production' && process.env.USE_NEON_DB !== 'true') {
+    if (process.env.NODE_ENV === 'production') {
       throw new Error('[Supabase Server] Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SECRET_KEY in production.');
     }
     if (process.env.NODE_ENV === 'development') {

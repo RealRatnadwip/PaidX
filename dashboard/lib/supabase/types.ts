@@ -587,6 +587,10 @@ export type Database = {
           hcs_sequence_number: number | null;
           hcs_status: string;
           failure_reason: string | null;
+          amount_usd_micro: string | null;
+          price_source: string | null;
+          price_usd: string | null;
+          price_timestamp: string | null;
           confirmed_at: string | null;
           created_at: string;
           updated_at: string;
@@ -612,6 +616,10 @@ export type Database = {
           hcs_sequence_number?: number | null;
           hcs_status?: string;
           failure_reason?: string | null;
+          amount_usd_micro?: string | null;
+          price_source?: string | null;
+          price_usd?: string | null;
+          price_timestamp?: string | null;
           confirmed_at?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -637,6 +645,10 @@ export type Database = {
           hcs_sequence_number?: number | null;
           hcs_status?: string;
           failure_reason?: string | null;
+          amount_usd_micro?: string | null;
+          price_source?: string | null;
+          price_usd?: string | null;
+          price_timestamp?: string | null;
           confirmed_at?: string | null;
           created_at?: string;
           updated_at?: string;
@@ -734,6 +746,24 @@ export type Database = {
           note: string | null;
           failure_reason: string | null;
           confirmed_at: string | null;
+      mpc_keys: {
+        Row: {
+          id: string;
+          user_id: string | null;
+          wallet_id: string | null;
+          account_id: string;
+          curve: string;
+          public_key_hex: string;
+          public_key_der: string;
+          threshold: number;
+          total_shares: number;
+          encrypted_agent_share: Json;
+          agent_share_fingerprint: string;
+          encrypted_server_share: Json;
+          recovery_share_fingerprint: string;
+          status: string;
+          key_rotation_count: number;
+          revoked_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -764,6 +794,21 @@ export type Database = {
           note?: string | null;
           failure_reason?: string | null;
           confirmed_at?: string | null;
+          user_id?: string | null;
+          wallet_id?: string | null;
+          account_id: string;
+          curve: string;
+          public_key_hex: string;
+          public_key_der: string;
+          threshold?: number;
+          total_shares?: number;
+          encrypted_agent_share: Json;
+          agent_share_fingerprint: string;
+          encrypted_server_share: Json;
+          recovery_share_fingerprint: string;
+          status?: string;
+          key_rotation_count?: number;
+          revoked_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -794,6 +839,21 @@ export type Database = {
           note?: string | null;
           failure_reason?: string | null;
           confirmed_at?: string | null;
+          user_id?: string | null;
+          wallet_id?: string | null;
+          account_id?: string;
+          curve?: string;
+          public_key_hex?: string;
+          public_key_der?: string;
+          threshold?: number;
+          total_shares?: number;
+          encrypted_agent_share?: Json;
+          agent_share_fingerprint?: string;
+          encrypted_server_share?: Json;
+          recovery_share_fingerprint?: string;
+          status?: string;
+          key_rotation_count?: number;
+          revoked_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -809,6 +869,17 @@ export type Database = {
           avatar_url: string | null;
           last_sent_at: string | null;
           send_count: number;
+      delegated_agent_sessions: {
+        Row: {
+          id: string;
+          agent_id: string;
+          user_id: string;
+          wallet_id: string;
+          account_id: string;
+          public_key_hex: string;
+          encrypted_session_key: Json;
+          status: string;
+          revoked_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -821,6 +892,14 @@ export type Database = {
           avatar_url?: string | null;
           last_sent_at?: string | null;
           send_count?: number;
+          agent_id: string;
+          user_id: string;
+          wallet_id: string;
+          account_id: string;
+          public_key_hex: string;
+          encrypted_session_key: Json;
+          status?: string;
+          revoked_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -833,6 +912,14 @@ export type Database = {
           avatar_url?: string | null;
           last_sent_at?: string | null;
           send_count?: number;
+          agent_id?: string;
+          user_id?: string;
+          wallet_id?: string;
+          account_id?: string;
+          public_key_hex?: string;
+          encrypted_session_key?: Json;
+          status?: string;
+          revoked_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -919,6 +1006,174 @@ export type Database = {
           meta?: Json | null;
           created_at?: string;
           updated_at?: string;
+      mpc_intent_nonces: {
+        Row: {
+          nonce_hash: string;
+          account_id: string;
+          created_at: string;
+        };
+        Insert: {
+          nonce_hash: string;
+          account_id: string;
+          created_at?: string;
+        };
+        Update: {
+          nonce_hash?: string;
+          account_id?: string;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      passkey_challenges: {
+        Row: {
+          challenge: string;
+          user_id: string;
+          type: string;
+          expires_at: string;
+          consumed_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          challenge: string;
+          user_id: string;
+          type: string;
+          expires_at: string;
+          consumed_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          challenge?: string;
+          user_id?: string;
+          type?: string;
+          expires_at?: string;
+          consumed_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      passkey_credentials: {
+        Row: {
+          credential_id: string;
+          user_id: string;
+          public_key_spki_b64: string;
+          public_key_cose_b64: string | null;
+          algorithm: string;
+          sign_count: number;
+          transports: string[];
+          created_at: string;
+          last_used_at: string;
+        };
+        Insert: {
+          credential_id: string;
+          user_id: string;
+          public_key_spki_b64: string;
+          public_key_cose_b64?: string | null;
+          algorithm: string;
+          sign_count?: number;
+          transports?: string[];
+          created_at?: string;
+          last_used_at?: string;
+        };
+        Update: {
+          credential_id?: string;
+          user_id?: string;
+          public_key_spki_b64?: string;
+          public_key_cose_b64?: string | null;
+          algorithm?: string;
+          sign_count?: number;
+          transports?: string[];
+          created_at?: string;
+          last_used_at?: string;
+        };
+        Relationships: [];
+      };
+      oauth_clients: {
+        Row: {
+          client_id: string;
+          client_name: string | null;
+          redirect_uris: string[];
+          grant_types: string[];
+          response_types: string[];
+          token_endpoint_auth_method: string;
+          client_id_issued_at: number;
+          created_at: string;
+        };
+        Insert: {
+          client_id: string;
+          client_name?: string | null;
+          redirect_uris?: string[];
+          grant_types?: string[];
+          response_types?: string[];
+          token_endpoint_auth_method?: string;
+          client_id_issued_at: number;
+          created_at?: string;
+        };
+        Update: {
+          client_id?: string;
+          client_name?: string | null;
+          redirect_uris?: string[];
+          grant_types?: string[];
+          response_types?: string[];
+          token_endpoint_auth_method?: string;
+          client_id_issued_at?: number;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      oauth_authorization_codes: {
+        Row: {
+          code_id: string;
+          client_id: string;
+          redirect_uri: string;
+          code_challenge: string;
+          code_challenge_method: string;
+          scope: string;
+          expires_at: string;
+          consumed_at: string | null;
+          created_at: string;
+        };
+        Insert: {
+          code_id: string;
+          client_id: string;
+          redirect_uri?: string;
+          code_challenge: string;
+          code_challenge_method?: string;
+          scope?: string;
+          expires_at: string;
+          consumed_at?: string | null;
+          created_at?: string;
+        };
+        Update: {
+          code_id?: string;
+          client_id?: string;
+          redirect_uri?: string;
+          code_challenge?: string;
+          code_challenge_method?: string;
+          scope?: string;
+          expires_at?: string;
+          consumed_at?: string | null;
+          created_at?: string;
+        };
+        Relationships: [];
+      };
+      oauth_revoked_tokens: {
+        Row: {
+          token_id: string;
+          token_type: string;
+          expires_at: string;
+          revoked_at: string;
+        };
+        Insert: {
+          token_id: string;
+          token_type: string;
+          expires_at: string;
+          revoked_at?: string;
+        };
+        Update: {
+          token_id?: string;
+          token_type?: string;
+          expires_at?: string;
+          revoked_at?: string;
         };
         Relationships: [];
       };

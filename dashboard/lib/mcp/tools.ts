@@ -80,17 +80,45 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
       properties: {},
     },
     handler: async (ctx) => {
-      const isMpcEnrolled = await defaultMpcSigner.canSign(ctx.walletAddress);
-      const mpcKey = defaultMpcSigner.getKey(ctx.walletAddress);
+      const mpcKey = await defaultMpcSigner.getKeyAsync(ctx.walletAddress);
+      const isMpcEnrolled = Boolean(mpcKey && mpcKey.status === 'active');
+      const limitsSummary = await getAgentSpendingLimitsSummary(ctx.agentId);
 
-      let balanceHbar = '0';
-      let balanceUsdc = '0';
+      let balanceHbar: string | null = null;
+      let balanceUsdc: string | null = null;
+      let tokenBalances: Record<string, string> = {};
+      let balanceStatus: 'ok' | 'unavailable' = 'ok';
+      let balanceError: string | undefined;
+
       try {
         const balances = await getAccountBalances(ctx.walletAddress);
-        balanceHbar = balances.hbar;
-        const usdc = balances.tokens.find((t) => t.symbol === 'USDC');
-        if (usdc) balanceUsdc = usdc.balance;
-      } catch {}
+        balanceHbar = balances.hbarBalance;
+        tokenBalances = balances.tokens || {};
+        const usdcConfig = getHtsAssetConfig('USDC');
+        const rawUsdc = tokenBalances[usdcConfig.tokenId] || '0';
+        balanceUsdc = fromAtomicUnits(rawUsdc, usdcConfig.decimals);
+      } catch (err: unknown) {
+        balanceStatus = 'unavailable';
+        balanceError = err instanceof Error ? err.message : String(err);
+      }
+
+      const supabase = createServerSupabaseClient();
+      let { data: walletRow } = await supabase
+        .from('wallets')
+        .select('verification_metadata')
+        .eq('id', ctx.walletId)
+        .maybeSingle();
+
+      if (!walletRow && ctx.walletAddress) {
+        const byAddress = await supabase
+          .from('wallets')
+          .select('verification_metadata')
+          .eq('address', ctx.walletAddress)
+          .maybeSingle();
+        walletRow = byAddress.data;
+      }
+
+      const metadata = (walletRow?.verification_metadata || {}) as Record<string, any>;
 
       return {
         walletId: ctx.walletId,
@@ -102,16 +130,19 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         signerType: isMpcEnrolled ? 'native_mpc' : 'delegated',
         mpcEnrollment: {
           enrolled: isMpcEnrolled,
-          curve: mpcKey?.curve || 'secp256k1',
+          curve: mpcKey?.curve || metadata?.curve || 'secp256k1',
           threshold: mpcKey ? `${mpcKey.threshold}-of-${mpcKey.totalShares}` : 'N/A',
           keyRotationCount: mpcKey?.keyRotationCount ?? 0,
         },
-        autonomousPaymentsEnabled: ctx.policy?.autonomousPaymentsEnabled ?? true,
+        autonomousPaymentsEnabled: limitsSummary?.autonomousPaymentsEnabled ?? false,
+        balanceStatus,
+        ...(balanceError ? { balanceError } : {}),
         balances: {
           hbar: balanceHbar,
           usdc: balanceUsdc,
+          tokens: tokenBalances,
         },
-        passkeySecured: true,
+        passkeySecured: Boolean(metadata?.passkey_enrolled),
       };
     },
   },
@@ -984,7 +1015,7 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (ctx) => {
       const accountId = ctx.walletAddress;
-      const mpcKey = defaultMpcSigner.getKey(accountId);
+      const mpcKey = await defaultMpcSigner.getKeyAsync(accountId);
       const supabase = createServerSupabaseClient();
       const { data: wallet } = await supabase
         .from('wallets')
@@ -1000,7 +1031,7 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         evmAddress: wallet?.evm_address || null,
         isEnrolled,
         status: mpcKey?.status || (metadata?.mpc_enrolled ? 'active' : 'not_enrolled'),
-        curve: mpcKey?.curve || 'secp256k1',
+        curve: mpcKey?.curve || metadata?.curve || 'secp256k1',
         mpcPublicKeyHex: mpcKey?.publicKeyHex || metadata?.mpc_public_key || null,
         mpcPublicKeyDer: mpcKey?.publicKeyDer || null,
         fingerprint: mpcKey?.agentSessionShare?.fingerprint || metadata?.recovery_share_fingerprint || null,
@@ -1009,8 +1040,8 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         keyRotationCount: mpcKey?.keyRotationCount || 0,
         enrolledAt: mpcKey?.createdAt || metadata?.mpc_enrolled_at || null,
         shares: {
-          share1_agentSession: mpcKey ? 'active_in_memory' : 'provisioned',
-          share2_serverCoSigner: 'encrypted_in_keystore',
+          share1_agentSession: mpcKey ? 'active_in_memory' : 'not_provisioned',
+          share2_serverCoSigner: mpcKey ? 'encrypted_in_keystore' : 'not_provisioned',
           share3_userRecovery: 'held_by_user_offline',
         },
       };
@@ -1045,7 +1076,7 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         };
       }
 
-      const mpcKey = defaultMpcSigner.getKey(accountId);
+      const mpcKey = await defaultMpcSigner.getKeyAsync(accountId);
       let mpcKeyAuthorized = false;
       if (mpcKey && mirrorAccount.key) {
         try {
@@ -1069,16 +1100,45 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         );
       }
 
+      // Check whether the user's primary MetaMask/wallet key is preserved on-chain
+      const supabase = createServerSupabaseClient();
+      const { data: wallet } = await supabase
+        .from('wallets')
+        .select('public_key, evm_address, verification_metadata')
+        .eq('id', ctx.walletId)
+        .maybeSingle();
+
+      const walletMeta = (wallet?.verification_metadata || {}) as Record<string, any>;
+      let metaMaskKeyPreserved = false;
+      if (mirrorAccount.key && wallet?.public_key && walletMeta?.signer_type?.includes('metamask')) {
+        try {
+          const rawKey = wallet.public_key.trim();
+          const mmPub = rawKey.startsWith('0x')
+            ? PublicKey.fromStringECDSA(rawKey)
+            : PublicKey.fromString(rawKey);
+          metaMaskKeyPreserved = keyStructureMatches(mirrorAccount.key as MirrorKeyNode, mmPub);
+        } catch {
+          metaMaskKeyPreserved = false;
+        }
+      } else if (
+        mirrorAccount.key &&
+        (mirrorAccount.key._type === 'ThresholdKey' || mirrorAccount.key._type === 'KeyList') &&
+        Array.isArray(mirrorAccount.key.keys) &&
+        mirrorAccount.key.keys.length > 1
+      ) {
+        metaMaskKeyPreserved = true;
+      }
+
       return {
         accountId,
         evmAddress: mirrorAccount.evm_address || null,
         isAuthorizedOnChain: mpcKeyAuthorized,
         mpcKeyAuthorized,
-        metaMaskKeyPreserved: true,
+        metaMaskKeyPreserved,
         keyStructureType: (mirrorAccount.key as any)?._type || 'SingleKey',
         mirrorThreshold: (mirrorAccount.key as any)?.threshold || 1,
         deleted: mirrorAccount.deleted,
-        memo: mirrorAccount.memo,
+        memo: mirrorAccount.memo ?? null,
         mirrorNodeAccountUrl: getHashScanAccountUrl(accountId, 'testnet'),
       };
     },
@@ -1093,9 +1153,23 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
     },
     handler: async (ctx) => {
       const accountId = ctx.walletAddress;
-      const isMpcCanSign = await defaultMpcSigner.canSign(accountId);
+      const mpcKey = await defaultMpcSigner.getKeyAsync(accountId);
+      const isMpcCanSign = Boolean(mpcKey && mpcKey.status === 'active');
+      const isDelegatedCanSign = isMpcCanSign ? false : await defaultDelegatedSigner.canSign(accountId);
       const providerType = isMpcCanSign ? 'mpc_threshold' : 'delegated_session';
       const summary = await getAgentSpendingLimitsSummary(ctx.agentId);
+
+      const supabase = createServerSupabaseClient();
+      const { data: conn } = await supabase
+        .from('agent_connections')
+        .select('status, expires_at')
+        .eq('id', ctx.agentId)
+        .maybeSingle();
+
+      const agentActive = conn
+        ? conn.status === 'active' && (!conn.expires_at || new Date(conn.expires_at) > new Date())
+        : true;
+      const sessionValid = agentActive && (isMpcCanSign || isDelegatedCanSign);
 
       return {
         agentId: ctx.agentId,
@@ -1103,10 +1177,10 @@ export const PAIDX_MCP_TOOLS: McpToolDefinition[] = [
         walletAddress: accountId,
         signingProvider: providerType,
         autonomousPaymentsEnabled: summary ? summary.autonomousPaymentsEnabled : false,
-        sessionValid: true,
+        sessionValid,
         shares: {
-          share1_agentSession: 'available',
-          share2_serverCoSigner: 'available',
+          share1_agentSession: isMpcCanSign ? 'available' : 'unavailable',
+          share2_serverCoSigner: isMpcCanSign ? 'available' : 'unavailable',
           share3_userRecovery: 'offline_cold_storage',
         },
         spendingLimits: summary

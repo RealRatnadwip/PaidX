@@ -18,14 +18,15 @@ Standalone PaidX MCP Server (mcp-server: StreamableHTTPServerTransport)
     |
     | Authorized Internal Forwarding (Authorization: Bearer <agent-token>)
     v
-https://paidx-backend.vercel.app/api/mcp (or local: http://localhost:3000/api/mcp)
+https://console.paidx.cc/api/mcp (or local: http://localhost:3000/api/mcp)
     |
-    +---> Validates Agent Token & Spending Policy (Supabase Postgres)
+    +---> Validates Agent Token & Spending Policy (Supabase / Neon Postgres)
     +---> Atomic Budget Reservation (reserve_agent_budget RPC)
     +---> Prepares x402 Payment Requirements (payTo: recipient)
     +---> Signs TransferTransaction with Connected Hedera Wallet
     +---> Facilitator Sponsoring feePayer Settle
     +---> Publishes Audit Event to Hedera Consensus Service (HCS)
+    +---> Persists OAuth 2.1 Clients/Codes/Revocations (/api/mcp/oauth via x-paidx-mcp-secret)
     |
     v
 Hedera Testnet Settlement + Mirror Node Verification
@@ -33,7 +34,7 @@ Hedera Testnet Settlement + Mirror Node Verification
 
 > **Important Architecture Boundary**:
 > External AI clients MUST connect to the standalone MCP server at `https://agents.paidx.cc/mcp`.
-> The internal backend API (`https://paidx-backend.vercel.app/api/mcp`) is private infrastructure and must never be exposed directly to AI clients.
+> The internal backend API (`https://console.paidx.cc/api/mcp` and `https://console.paidx.cc/api/mcp/oauth`) lives on the separate Dashboard deployment and must never be exposed directly to AI clients.
 
 ---
 
@@ -120,11 +121,12 @@ HEDERA_NETWORK=testnet
 HEDERA_MIRROR_NODE_URL=https://testnet.mirrornode.hedera.com
 ```
 
-### Production Environment (Render / Cloud Container)
+### Production Environment (`https://agents.paidx.cc`)
 ```bash
 NODE_ENV=production
 PORT=10000
-PAIDX_BACKEND_URL=https://paidx-backend.vercel.app/api/mcp
+PAIDX_BACKEND_URL=https://console.paidx.cc/api/mcp
+MCP_SESSION_SECRET=<shared-high-entropy-secret-matching-dashboard>
 HEDERA_NETWORK=testnet
 HEDERA_MIRROR_NODE_URL=https://testnet.mirrornode.hedera.com
 ```

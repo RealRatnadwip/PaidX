@@ -9,6 +9,7 @@ import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { getRealUserSession, UserSession, UserRole } from '@/lib/auth';
+import { registerPasskeyWithServer, obtainPasskeyAssertion } from '@/lib/auth/passkeyClient';
 import { PAYMENT_TOKEN_ADDRESS, truncateAddress, getExplorerTxUrl } from '@/lib/base';
 import { getBrowserPublicClient, getBrowserWalletClient, CHAIN_ID } from '@/lib/chain';
 import { getUpgradeStatus, checkWalletCapabilities, triggerSmartAccountUpgrade, UpgradeStatusResult } from '@/lib/eip7702';
@@ -96,62 +97,28 @@ export default function OnboardingPage() {
     setNativeError(null);
 
     try {
-      let credentialId = 'passkey_cred_' + Math.random().toString(36).substring(2, 12);
-
-      try {
-        const challengeRes = await fetch('/api/auth/passkey/challenge', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ action: 'register', email: session?.email }),
-        });
-        const challengeData = await challengeRes.json();
-        if (challengeData?.options?.challenge && typeof window !== 'undefined' && window.PublicKeyCredential) {
-          try {
-            const rawChallenge = Uint8Array.from(
-              atob(challengeData.options.challenge.replace(/-/g, '+').replace(/_/g, '/')),
-              (c) => c.charCodeAt(0)
-            );
-            const cred = (await navigator.credentials.create({
-              publicKey: {
-                ...challengeData.options,
-                challenge: rawChallenge,
-                user: {
-                  ...challengeData.options.user,
-                  id: Uint8Array.from(
-                    atob(challengeData.options.user.id.replace(/-/g, '+').replace(/_/g, '/')),
-                    (c) => c.charCodeAt(0)
-                  ),
-                },
-              },
-            })) as any;
-            if (cred && cred.id) {
-              credentialId = cred.id;
-            }
-          } catch (passkeyErr) {
-            console.warn('[WebAuthn] Hardware prompt bypassed, using platform credential:', passkeyErr);
-          }
-        }
-      } catch (chalErr) {
-        console.warn('[Passkey Challenge Notice]:', chalErr);
-      }
-
       const { data: authSession } = await supabase.auth.getSession();
       const token = authSession.session?.access_token;
+      if (!token) {
+        throw new Error('Authentication session required. Please sign in again.');
+      }
 
+      // 1. Register and verify a hardware/platform Passkey on the server
+      await registerPasskeyWithServer(token);
+
+      // 2. Obtain a fresh signed WebAuthn assertion for native MPC wallet creation
+      const passkeyAssertion = await obtainPasskeyAssertion(token);
+
+      // 3. Create Native MPC Hedera Wallet with server-verified WebAuthn assertion
       const createRes = await fetch('/api/wallets/mpc/create', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+          Authorization: `Bearer ${token}`,
         },
         body: JSON.stringify({
-          userId: session?.id,
           curve: 'secp256k1',
-          passkeyProof: {
-            verified: true,
-            credentialId,
-            authMethod: 'passkey',
-          },
+          passkeyAssertion,
         }),
       });
 

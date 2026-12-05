@@ -43,6 +43,16 @@ import {
 } from '@/lib/hedera/chain';
 import { getPublicMcpServerUrl, buildMcpClientConfig } from '@/lib/config/mcp';
 
+interface AgentPolicySummary {
+  max_amount_per_tx: string;
+  daily_budget: string;
+  spent_today: string;
+  monthly_budget: string;
+  autonomous_payments_enabled: boolean;
+  allowed_networks: string[];
+  allowed_assets: string[];
+}
+
 interface AgentItem {
   id: string;
   agent_name: string;
@@ -53,29 +63,46 @@ interface AgentItem {
     id: string;
     address: string;
   };
-  agent_policies?: {
-    max_amount_per_tx: string;
-    daily_budget: string;
-    spent_today: string;
-    monthly_budget: string;
-    autonomous_payments_enabled: boolean;
-    allowed_networks: string[];
-    allowed_assets: string[];
-  }[];
+  agent_policies?: AgentPolicySummary[] | AgentPolicySummary | null;
+}
+
+function resolveAgentPolicy(agent: AgentItem): AgentPolicySummary | undefined {
+  if (!agent.agent_policies) return undefined;
+  return Array.isArray(agent.agent_policies) ? agent.agent_policies[0] : agent.agent_policies;
 }
 
 interface AgentPaymentItem {
   id: string;
+  agent_id: string;
   recipient: string;
   amount_display: string;
+  amount_atomic?: string;
+  amount_usd_micro?: string | null;
   asset: string;
   network: string;
-  status: 'confirmed' | 'failed' | 'pending';
+  status:
+    | 'pending'
+    | 'reserved'
+    | 'signing'
+    | 'submitting'
+    | 'submitted'
+    | 'confirmed'
+    | 'failed'
+    | 'declined'
+    | 'uncertain'
+    | 'approval_required'
+    | 'approved';
+  failure_reason?: string | null;
+  price_timestamp?: string | null;
   tx_id?: string;
   hashscan_url?: string;
   hcs_topic_id?: string;
   hcs_sequence_number?: number;
   created_at: string;
+  agent_connections?: {
+    id: string;
+    agent_name: string;
+  } | null;
 }
 
 interface HederaWalletInfo {
@@ -222,6 +249,15 @@ export default function AgentWalletPage() {
       setIsTestingMcp(false);
     }
   };
+
+  // Approval Queue State
+  const [approvalActionId, setApprovalActionId] = useState<string | null>(null);
+  const [approvalError, setApprovalError] = useState<string | null>(null);
+  const [approvalNotice, setApprovalNotice] = useState<string | null>(null);
+  const [confirmApprovalTarget, setConfirmApprovalTarget] = useState<{
+    payment: AgentPaymentItem;
+    action: 'approve_and_execute' | 'approve' | 'execute' | 'reject';
+  } | null>(null);
 
   // Conversational Chat Tester State
   const [chatPrompt, setChatPrompt] = useState('Send 5 USDC to 0.0.123456');
@@ -615,6 +651,105 @@ export default function AgentWalletPage() {
 
   const activeAgents = agents.filter((a) => a.status === 'active');
   const displayWalletAddress = hederaWallet?.address || 'No Hedera Wallet';
+  const pendingApprovalPayments = payments.filter(
+    (p) => p.status === 'approval_required' || p.status === 'approved'
+  );
+  const primaryAgentPolicy = activeAgents[0] ? resolveAgentPolicy(activeAgents[0]) : undefined;
+  const primaryDailyCapUsd = primaryAgentPolicy?.daily_budget
+    ? (Number(primaryAgentPolicy.daily_budget) / 1_000_000).toFixed(2)
+    : '20.00';
+
+  const handleApprovalAction = async (
+    payment: AgentPaymentItem,
+    action: 'approve_and_execute' | 'approve' | 'execute' | 'reject'
+  ) => {
+    if (approvalActionId) return;
+    setApprovalActionId(payment.id);
+    setApprovalError(null);
+    setApprovalNotice(null);
+
+    try {
+      const supabase = createBrowserSupabaseClient();
+      const { data: authSession } = await supabase.auth.getSession();
+      const token = authSession?.session?.access_token;
+      if (!token) {
+        throw new Error('Authentication session required.');
+      }
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      };
+
+      if (action === 'reject') {
+        const res = await fetch('/api/approvals/reject', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({
+            paymentId: payment.id,
+            reason: 'Rejected by user in PaidX Agents Console',
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to reject payment');
+        setApprovalNotice(`Payment ${payment.amount_display} to ${payment.recipient} rejected.`);
+      } else if (action === 'approve') {
+        const res = await fetch('/api/approvals/approve', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ paymentId: payment.id }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to approve payment');
+        setApprovalNotice(`Payment approved. Click "Execute" to broadcast settlement.`);
+      } else if (action === 'execute') {
+        const res = await fetch('/api/approvals/execute', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ paymentId: payment.id }),
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) {
+          throw new Error(data.error || 'Failed to execute approved payment');
+        }
+        setApprovalNotice(
+          `Payment settled! ${payment.amount_display} sent to ${payment.recipient} (Tx: ${data.transactionId || 'confirmed'}).`
+        );
+      } else {
+        // approve_and_execute
+        if (payment.status === 'approval_required') {
+          const approveRes = await fetch('/api/approvals/approve', {
+            method: 'POST',
+            headers,
+            body: JSON.stringify({ paymentId: payment.id }),
+          });
+          const approveData = await approveRes.json();
+          if (!approveRes.ok) throw new Error(approveData.error || 'Failed to approve payment');
+        }
+
+        const execRes = await fetch('/api/approvals/execute', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ paymentId: payment.id }),
+        });
+        const execData = await execRes.json();
+        if (!execRes.ok || !execData.success) {
+          throw new Error(execData.error || 'Approved payment execution failed');
+        }
+        setApprovalNotice(
+          `Approved & settled ${payment.amount_display} to ${payment.recipient} (Tx: ${execData.transactionId || 'confirmed'}).`
+        );
+      }
+
+      setConfirmApprovalTarget(null);
+      await loadData();
+    } catch (err: unknown) {
+      setApprovalError(err instanceof Error ? err.message : 'Approval action failed');
+      await loadData();
+    } finally {
+      setApprovalActionId(null);
+    }
+  };
 
   return (
     <div className="space-y-8 sm:space-y-10">
@@ -627,7 +762,7 @@ export default function AgentWalletPage() {
             </h1>
             <Badge variant="active" dot>Hedera x402</Badge>
             <Badge variant="info">HTS + HCS Native</Badge>
-            <Badge variant="default">16 MCP Tools</Badge>
+            <Badge variant="default">21 MCP Tools</Badge>
           </div>
           <p className="text-xs sm:text-sm text-[#64748B] dark:text-[#94A3B8] font-archivo">
             Delegate conversational payments to autonomous AI agents via official Model Context Protocol (MCP) tools.
@@ -688,7 +823,7 @@ export default function AgentWalletPage() {
         />
         <StatCard
           title="Daily Spending Cap"
-          value="$20.00 USDC"
+          value={`$${primaryDailyCapUsd} USD`}
           subtitle="Autonomous Policy Enforced"
           icon={<Sliders className="w-5 h-5" />}
         />
@@ -1015,7 +1150,7 @@ export default function AgentWalletPage() {
         ) : (
           <div className="divide-y divide-[#E2E8F0] dark:divide-white/5">
             {agents.map((agent) => {
-              const policy = agent.agent_policies?.[0];
+              const policy = resolveAgentPolicy(agent);
               const dailyBudgetNum = policy?.daily_budget
                 ? (Number(policy.daily_budget) / 1000000).toFixed(2)
                 : '20.00';
@@ -1094,6 +1229,144 @@ export default function AgentWalletPage() {
         )}
       </Card>
 
+      {/* Pending Human Approvals Queue */}
+      <Card className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-4 border-b border-[#E2E8F0] dark:border-white/10">
+          <div>
+            <h2 className="text-base sm:text-lg font-archivo font-semibold text-[#111111] dark:text-[#F5F8FF]">
+              Pending Payment Approvals
+            </h2>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Review, authorize, or reject agent payment requests that require human confirmation
+            </p>
+          </div>
+          <Badge variant={pendingApprovalPayments.length > 0 ? 'warning' : 'default'}>
+            {pendingApprovalPayments.length} PENDING
+          </Badge>
+        </div>
+
+        {approvalError && (
+          <div className="p-3.5 bg-[#FEF2F2] border border-red-200 dark:border-red-800/40 rounded-xl text-[#EF4444] text-xs font-archivo flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{approvalError}</span>
+          </div>
+        )}
+
+        {approvalNotice && (
+          <div className="p-3.5 bg-[#ECFDF5] border border-emerald-200 dark:border-emerald-800/40 rounded-xl text-[#10B981] text-xs font-archivo flex items-center gap-2">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{approvalNotice}</span>
+          </div>
+        )}
+
+        {pendingApprovalPayments.length === 0 ? (
+          <div className="py-8 text-center text-xs sm:text-sm font-archivo text-[#64748B] dark:text-[#94A3B8]">
+            No payments currently awaiting human approval.
+          </div>
+        ) : (
+          <div className="divide-y divide-[#E2E8F0] dark:divide-white/5">
+            {pendingApprovalPayments.map((payment) => {
+              const linkedAgent = agents.find((a) => a.id === payment.agent_id);
+              const agentLabel = payment.agent_connections?.agent_name || linkedAgent?.agent_name || payment.agent_id;
+              const agentPolicy = linkedAgent ? resolveAgentPolicy(linkedAgent) : undefined;
+              const quoteTimestampMs = payment.price_timestamp
+                ? new Date(payment.price_timestamp).getTime()
+                : new Date(payment.created_at).getTime();
+              const quoteExpiresAt = quoteTimestampMs + 300 * 1000;
+              const isQuoteExpired = Date.now() > quoteExpiresAt;
+              const isBusy = approvalActionId === payment.id;
+
+              return (
+                <div
+                  key={payment.id}
+                  className="py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 text-xs sm:text-sm font-archivo"
+                >
+                  <div className="space-y-1.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-[#111111] dark:text-[#F5F8FF]">
+                        {payment.amount_display}
+                      </span>
+                      <span className="text-[#64748B] dark:text-[#94A3B8]">&rarr;</span>
+                      <span className="font-mono text-xs text-[#111111] dark:text-[#F5F8FF]">
+                        {payment.recipient}
+                      </span>
+                      <Badge variant={payment.status === 'approved' ? 'info' : 'warning'}>
+                        {payment.status.replace('_', ' ').toUpperCase()}
+                      </Badge>
+                      {isQuoteExpired && (
+                        <Badge variant="revoked">QUOTE EXPIRED</Badge>
+                      )}
+                    </div>
+
+                    <div className="text-xs text-[#64748B] dark:text-[#94A3B8] flex flex-wrap items-center gap-2">
+                      <span>Agent: <strong className="text-[#111111] dark:text-white">{agentLabel}</strong></span>
+                      <span>•</span>
+                      <span>Asset: {payment.asset}</span>
+                      <span>•</span>
+                      <span>
+                        Quote Expires: {new Date(quoteExpiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                      </span>
+                      {agentPolicy && (
+                        <>
+                          <span>•</span>
+                          <span>
+                            Policy Cap: ${(Number(agentPolicy.max_amount_per_tx) / 1_000_000).toFixed(2)}/tx, ${(Number(agentPolicy.daily_budget) / 1_000_000).toFixed(2)}/day
+                          </span>
+                        </>
+                      )}
+                    </div>
+
+                    {payment.failure_reason && (
+                      <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+                        Purpose / Reason: {payment.failure_reason}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {payment.status === 'approval_required' ? (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={Boolean(approvalActionId) || isQuoteExpired}
+                        onClick={() =>
+                          setConfirmApprovalTarget({ payment, action: 'approve_and_execute' })
+                        }
+                        className="text-xs"
+                      >
+                        {isBusy ? 'Processing...' : 'Approve & Execute'}
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={Boolean(approvalActionId) || isQuoteExpired}
+                        onClick={() =>
+                          setConfirmApprovalTarget({ payment, action: 'execute' })
+                        }
+                        className="text-xs"
+                      >
+                        {isBusy ? 'Executing...' : 'Execute Approved Payment'}
+                      </Button>
+                    )}
+
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={Boolean(approvalActionId)}
+                      onClick={() => setConfirmApprovalTarget({ payment, action: 'reject' })}
+                      className="text-xs"
+                    >
+                      Reject
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </Card>
+
       {/* Historical Payments Ledger: Table format following Section 5.5 */}
       <div className="bg-white dark:bg-[#09152D] rounded-[24px] border border-[#E2E8F0] dark:border-white/10 overflow-hidden shadow-sm">
         <div className="p-6 pb-4 border-b border-[#E2E8F0] dark:border-white/10 flex items-center justify-between">
@@ -1135,7 +1408,17 @@ export default function AgentWalletPage() {
                     className="hover:bg-[#F8FAFC]/80 dark:hover:bg-white/[0.02] transition-colors text-[#334155] dark:text-[#A9B9D5]"
                   >
                     <td className="py-4 px-6">
-                      <Badge variant={p.status === 'confirmed' ? 'active' : 'warning'}>
+                      <Badge
+                        variant={
+                          p.status === 'confirmed'
+                            ? 'active'
+                            : p.status === 'failed' || p.status === 'declined'
+                            ? 'revoked'
+                            : p.status === 'approved'
+                            ? 'info'
+                            : 'warning'
+                        }
+                      >
                         {p.status.toUpperCase()}
                       </Badge>
                     </td>
@@ -1607,6 +1890,80 @@ export default function AgentWalletPage() {
               </Button>
             </div>
           </form>
+        )}
+      </Modal>
+
+      {/* Explicit Financial Confirmation Modal for Pending Approvals */}
+      <Modal
+        isOpen={Boolean(confirmApprovalTarget)}
+        onClose={() => {
+          if (!approvalActionId) setConfirmApprovalTarget(null);
+        }}
+        title={
+          confirmApprovalTarget?.action === 'reject'
+            ? 'Confirm Payment Rejection'
+            : 'Confirm Financial Payment Authorization'
+        }
+      >
+        {confirmApprovalTarget && (
+          <div className="space-y-4 font-archivo text-xs sm:text-sm">
+            <div className="p-4 bg-[#F8FAFC] dark:bg-white/5 border border-[#E2E8F0] dark:border-white/10 rounded-2xl space-y-2">
+              <div className="flex justify-between">
+                <span className="text-[#64748B] dark:text-[#94A3B8]">Amount:</span>
+                <strong className="text-[#111111] dark:text-white">
+                  {confirmApprovalTarget.payment.amount_display}
+                </strong>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B] dark:text-[#94A3B8]">Recipient:</span>
+                <span className="font-mono text-xs text-[#111111] dark:text-white">
+                  {confirmApprovalTarget.payment.recipient}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-[#64748B] dark:text-[#94A3B8]">Network:</span>
+                <span className="text-[#111111] dark:text-white">
+                  {confirmApprovalTarget.payment.network}
+                </span>
+              </div>
+              {confirmApprovalTarget.payment.failure_reason && (
+                <div className="pt-2 border-t border-[#E2E8F0] dark:border-white/10 text-xs text-[#64748B] dark:text-[#94A3B8]">
+                  Reason: {confirmApprovalTarget.payment.failure_reason}
+                </div>
+              )}
+            </div>
+
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              {confirmApprovalTarget.action === 'reject'
+                ? 'Rejecting this request permanently cancels the pending payment intent and releases any reserved budget.'
+                : 'By confirming, you authorize signing and settling this Hedera x402 transfer on-chain.'}
+            </p>
+
+            <div className="flex justify-end gap-2.5 pt-2">
+              <Button
+                variant="outline"
+                type="button"
+                disabled={Boolean(approvalActionId)}
+                onClick={() => setConfirmApprovalTarget(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={confirmApprovalTarget.action === 'reject' ? 'danger' : 'primary'}
+                type="button"
+                disabled={Boolean(approvalActionId)}
+                onClick={() =>
+                  handleApprovalAction(confirmApprovalTarget.payment, confirmApprovalTarget.action)
+                }
+              >
+                {approvalActionId
+                  ? 'Processing...'
+                  : confirmApprovalTarget.action === 'reject'
+                  ? 'Confirm Rejection'
+                  : 'Confirm & Settle Payment'}
+              </Button>
+            </div>
+          </div>
         )}
       </Modal>
     </div>

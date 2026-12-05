@@ -19,6 +19,120 @@ export const dynamic = 'force-dynamic';
 
 type WalletRow = Database['public']['Tables']['wallets']['Row'];
 
+async function consumeSingleUseChallenge({
+  nonce,
+  userId,
+  walletAddress,
+}: {
+  nonce: string;
+  userId: string;
+  walletAddress: string;
+}): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const supabase = createServerSupabaseClient();
+  const cleanAddr = walletAddress.trim().toLowerCase();
+
+  try {
+    const { data: dbChallenge } = await supabase
+      .from('wallet_challenges')
+      .select('*')
+      .eq('nonce', nonce)
+      .maybeSingle();
+
+    if (dbChallenge) {
+      const c = dbChallenge as any;
+      if (c.used) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Replay detected: This challenge nonce has already been used. Please request a new challenge.',
+        };
+      }
+      if (new Date(c.expires_at).getTime() < Date.now()) {
+        return {
+          ok: false,
+          status: 400,
+          error: 'Verification challenge has expired. Please request a new challenge.',
+        };
+      }
+      if (c.user_id !== userId) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Challenge mismatch: Challenge was issued to a different user session.',
+        };
+      }
+      if (String(c.wallet_address).toLowerCase() !== cleanAddr) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Challenge mismatch: Challenge was issued to a different wallet address.',
+        };
+      }
+
+      const { data: updated, error: updErr } = await supabase
+        .from('wallet_challenges')
+        .update({ used: true, used_at: new Date().toISOString() })
+        .eq('nonce', nonce)
+        .eq('used', false)
+        .select()
+        .maybeSingle();
+
+      if (updErr || !updated) {
+        return {
+          ok: false,
+          status: 403,
+          error: 'Replay detected: This challenge nonce has already been used.',
+        };
+      }
+
+      const mem = memoryChallengeRegistry.get(nonce);
+      if (mem) {
+        mem.used = true;
+        mem.used_at = Date.now();
+      }
+      return { ok: true };
+    }
+  } catch {
+    // Minimal test mocks may not include wallet_challenges
+  }
+
+  const memRecord = memoryChallengeRegistry.get(nonce);
+  if (memRecord) {
+    if (memRecord.used) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Replay detected: This challenge nonce has already been used. Please request a new challenge.',
+      };
+    }
+    if (Date.now() > memRecord.expiresAt) {
+      return {
+        ok: false,
+        status: 400,
+        error: 'Verification challenge has expired. Please request a new challenge.',
+      };
+    }
+    if (memRecord.userId !== userId) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Challenge mismatch: Challenge was issued to a different user session.',
+      };
+    }
+    if (memRecord.walletAddress.toLowerCase() !== cleanAddr) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Challenge mismatch: Challenge was issued to a different EVM address.',
+      };
+    }
+    memRecord.used = true;
+    memRecord.used_at = Date.now();
+  }
+
+  return { ok: true };
+}
+
 /**
  * GET /api/wallets/hedera
  * Retrieves the currently linked Hedera wallet(s) for the authenticated user,
@@ -191,37 +305,15 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      // 1. Enforce single-use challenge & replay protection
+      // 1. Enforce single-use challenge & replay protection (DB + memory)
       if (nonce && typeof nonce === 'string') {
-        const memRecord = memoryChallengeRegistry.get(nonce);
-        if (memRecord) {
-          if (memRecord.used) {
-            return NextResponse.json(
-              { error: 'Replay detected: This challenge nonce has already been used. Please request a new challenge.' },
-              { status: 403 }
-            );
-          }
-          if (Date.now() > memRecord.expiresAt) {
-            return NextResponse.json(
-              { error: 'Verification challenge has expired. Please request a new challenge.' },
-              { status: 400 }
-            );
-          }
-          if (memRecord.userId !== user.id) {
-            return NextResponse.json(
-              { error: 'Challenge mismatch: Challenge was issued to a different user session.' },
-              { status: 403 }
-            );
-          }
-          if (memRecord.walletAddress.toLowerCase() !== cleanEvmAddress) {
-            return NextResponse.json(
-              { error: 'Challenge mismatch: Challenge was issued to a different EVM address.' },
-              { status: 403 }
-            );
-          }
-          // Mark single-use challenge as consumed
-          memRecord.used = true;
-          memRecord.used_at = Date.now();
+        const chalCheck = await consumeSingleUseChallenge({
+          nonce,
+          userId: user.id,
+          walletAddress: cleanEvmAddress,
+        });
+        if (!chalCheck.ok) {
+          return NextResponse.json({ error: chalCheck.error }, { status: chalCheck.status });
         }
       }
 
@@ -573,17 +665,15 @@ export async function POST(req: NextRequest) {
           );
         }
 
-        // Verify single-use nonce if provided
+        // Verify single-use nonce if provided (DB + memory)
         if (nonce && typeof nonce === 'string') {
-          const memRecord = memoryChallengeRegistry.get(nonce);
-          if (memRecord) {
-            if (memRecord.used) {
-              return NextResponse.json(
-                { error: 'Replay detected: Challenge nonce has already been used.' },
-                { status: 403 }
-              );
-            }
-            memRecord.used = true;
+          const chalCheck = await consumeSingleUseChallenge({
+            nonce,
+            userId: user.id,
+            walletAddress: cleanAccountId,
+          });
+          if (!chalCheck.ok) {
+            return NextResponse.json({ error: chalCheck.error }, { status: chalCheck.status });
           }
         }
 

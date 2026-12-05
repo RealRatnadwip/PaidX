@@ -3,39 +3,28 @@ import {
   generatePasskeyRegistrationOptions,
   generatePasskeyAuthenticationOptions,
 } from '@/lib/auth/passkey';
-import { createServerSupabaseClient } from '@/lib/supabase/server';
+import { requireAuthenticatedUser } from '@/lib/server/auth';
 
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const { action, userId: reqUserId, email } = body;
-
-    let userId = reqUserId;
-
-    // If userId not explicitly provided, try to resolve from Supabase session
-    if (!userId) {
-      try {
-        const supabase = createServerSupabaseClient();
-        const { data: { user } } = await supabase.auth.getUser();
-        if (user) {
-          userId = user.id;
-        }
-      } catch {}
+    const auth = await requireAuthenticatedUser(req);
+    if (auth.errorResponse) {
+      return auth.errorResponse;
     }
+    const user = auth.user;
 
-    if (!userId) {
-      // In guest or login registration flow before user creation
-      userId = `guest-${Buffer.from(email || 'anonymous').toString('hex').slice(0, 16)}`;
-    }
+    const body = await req.json().catch(() => ({}));
+    const { action } = body;
 
     if (action === 'register') {
-      const options = generatePasskeyRegistrationOptions(userId, email || 'user@paidx.cc');
-      return NextResponse.json({ success: true, options, userId });
+      const displayName = user.email || user.phone || user.id;
+      const options = await generatePasskeyRegistrationOptions(user.id, displayName);
+      return NextResponse.json({ success: true, options, userId: user.id });
     } else {
-      const options = generatePasskeyAuthenticationOptions(userId);
-      return NextResponse.json({ success: true, options, userId });
+      const options = await generatePasskeyAuthenticationOptions(user.id);
+      return NextResponse.json({ success: true, options, userId: user.id });
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Failed to generate passkey challenge';

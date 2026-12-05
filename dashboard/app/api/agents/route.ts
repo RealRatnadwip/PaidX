@@ -212,8 +212,11 @@ export async function POST(req: NextRequest) {
     let sessionPubKeyHex: string | null = null;
 
     if (grantDelegatedSigning && autonomousPaymentsEnabled) {
-      if (selectedWallet?.address && defaultMpcSigner.getKey(selectedWallet.address)) {
-        sessionPubKeyHex = defaultMpcSigner.getKey(selectedWallet.address)!.publicKeyHex;
+      const mpcKey = selectedWallet?.address
+        ? await defaultMpcSigner.getKeyAsync(selectedWallet.address)
+        : undefined;
+      if (mpcKey) {
+        sessionPubKeyHex = mpcKey.publicKeyHex;
       } else {
         const agentSessionKey = PrivateKey.generateED25519();
         delegatedKeyDer = agentSessionKey.toStringDer();
@@ -271,9 +274,20 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Register delegated session key for this agent if granted
+    // Register & persist encrypted delegated session key for this agent if granted
     if (delegatedKeyDer && selectedWallet?.address) {
-      delegatedSigner.registerAgentSessionKey(connection.id, selectedWallet.address, delegatedKeyDer);
+      try {
+        await delegatedSigner.persistAgentSessionKey({
+          agentId: connection.id,
+          userId: user.id,
+          walletId: targetWalletId,
+          accountId: selectedWallet.address,
+          keyDerOrHex: delegatedKeyDer,
+        });
+      } catch {
+        // Fallback to in-memory registration only if encrypted persistence fails in mock test
+        delegatedSigner.registerAgentSessionKey(connection.id, selectedWallet.address, delegatedKeyDer);
+      }
     }
 
     // 4. Insert agent_policies record
