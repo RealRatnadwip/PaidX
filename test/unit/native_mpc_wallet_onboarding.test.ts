@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert';
+import crypto from 'crypto';
 import {
   defaultMpcEngine,
   defaultMpcSigner,
@@ -14,7 +15,7 @@ import {
   verifyPasskeyRegistration,
   generatePasskeyAuthenticationOptions,
   verifyPasskeyAuthentication,
-  assertPasskeyAuthorization,
+  verifyPasskeyAuthorizationOrThrow,
   resetPasskeyStore,
 } from '../../dashboard/lib/auth/passkey';
 import {
@@ -38,86 +39,156 @@ import { setTestSupabaseClient } from '../../dashboard/lib/supabase/server';
 import { buildTransferTransaction } from '../../dashboard/lib/hedera/hts';
 import { TransferTransaction, Hbar, AccountId, PublicKey } from '@hiero-ledger/sdk';
 
+function buildAuthenticatorData(rpId: string, signCount: number): Buffer {
+  const rpIdHash = crypto.createHash('sha256').update(rpId).digest();
+  const flags = Buffer.from([0x05]); // UP (0x01) | UV (0x04)
+  const counter = Buffer.alloc(4);
+  counter.writeUInt32BE(signCount, 0);
+  return Buffer.concat([rpIdHash, flags, counter]);
+}
+
+function signWebAuthnAssertion(params: {
+  challenge: string;
+  credentialId: string;
+  privateKey: crypto.KeyObject;
+  signCount: number;
+  rpId?: string;
+  origin?: string;
+}) {
+  const clientDataJSON = Buffer.from(
+    JSON.stringify({
+      type: 'webauthn.get',
+      challenge: params.challenge,
+      origin: params.origin || 'http://localhost:3000',
+    })
+  ).toString('base64url');
+  const authData = buildAuthenticatorData(params.rpId || 'localhost', params.signCount);
+  const clientHash = crypto.createHash('sha256').update(Buffer.from(clientDataJSON, 'base64url')).digest();
+  const signedData = Buffer.concat([authData, clientHash]);
+  const signature = crypto.sign('sha256', signedData, params.privateKey).toString('base64url');
+  return {
+    credentialId: params.credentialId,
+    clientDataJSON,
+    authenticatorData: authData.toString('base64url'),
+    signature,
+  };
+}
+
 test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (t) => {
+  const prevMpcKey = process.env.PAIDX_MPC_SERVER_KEY;
+  process.env.PAIDX_MPC_SERVER_KEY = 'test-native-mpc-server-key-32-bytes-minimum-012345';
+
   const testUserId = 'user-native-mpc-uuid-1234';
   const testEmail = 'developer@paidx.cc';
+  const passkeyPair = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const passkeySpkiB64 = (
+    passkeyPair.publicKey.export({ type: 'spki', format: 'der' }) as Buffer
+  ).toString('base64url');
+  let signCounter = 1;
   let registeredCredentialId = '';
   let nativeAccountId = '0.0.998877';
   let createdThresholdKey: MpcThresholdKey;
   let userRecoveryShare: any;
 
   // Setup Mock Database for Native MPC Tests
-  const mockWalletsTable: any[] = [];
-  const mockAgentConnections: any[] = [];
-  const mockAgentPolicies: any[] = [];
+  const mockTables: Record<string, any[]> = {
+    wallets: [],
+    agent_connections: [],
+    agent_policies: [],
+    mpc_keys: [],
+    passkey_challenges: [],
+    passkey_credentials: [],
+  };
+  const mockAgentPolicies = mockTables.agent_policies;
 
   const mockSupabase = {
     auth: {
-      getUser: async () => ({
-        data: { user: { id: testUserId, email: testEmail } },
-        error: null,
-      }),
+      getUser: async (token?: string) => {
+        if (!token) return { data: { user: null }, error: { message: 'Missing token' } };
+        return {
+          data: { user: { id: testUserId, email: testEmail } },
+          error: null,
+        };
+      },
       getSession: async () => ({
         data: { session: { access_token: 'mock_jwt_token', user: { id: testUserId } } },
         error: null,
       }),
     },
-    from: (table: string) => ({
-      select: () => ({
-        eq: (col: string, val: any) => ({
-          eq: (col2: string, val2: any) => ({
-            order: () => ({
-              order: () => ({
-                data: mockWalletsTable.filter((w) => w.user_id === val && w.kind === val2),
-                error: null,
-              }),
-            }),
-            maybeSingle: async () => ({
-              data: mockAgentPolicies.find((p) => p.agent_id === val),
-              error: null,
-            }),
-          }),
-          maybeSingle: async () => ({
-            data: mockAgentPolicies.find((p) => p.agent_id === val),
-            error: null,
-          }),
-          order: () => ({
-            limit: () => ({
-              maybeSingle: async () => ({
-                data: mockWalletsTable.find((w) => w.user_id === val),
-                error: null,
-              }),
-            }),
-          }),
-        }),
-      }),
-      insert: async (record: any) => {
-        if (table === 'wallets') mockWalletsTable.push(record);
-        if (table === 'agent_connections') mockAgentConnections.push(record);
-        if (table === 'agent_policies') mockAgentPolicies.push(record);
-        return { data: record, error: null };
-      },
-      update: (updates: any) => ({
-        eq: async (col: string, val: any) => {
-          if (table === 'wallets') {
-            for (const w of mockWalletsTable) {
-              if (w[col] === val) Object.assign(w, updates);
-            }
+    from: (table: string) => {
+      const filters: Array<(row: any) => boolean> = [];
+      let pendingInsert: any[] | null = null;
+      let pendingUpdate: any = null;
+      let limitVal: number | null = null;
+
+      const execRows = () => {
+        if (!mockTables[table]) mockTables[table] = [];
+        if (pendingInsert) {
+          return pendingInsert;
+        }
+        let rows = mockTables[table].filter((r) => filters.every((f) => f(r)));
+        if (pendingUpdate) {
+          for (const r of rows) {
+            Object.assign(r, pendingUpdate);
           }
-          if (table === 'agent_connections') {
-            for (const a of mockAgentConnections) {
-              if (a[col] === val) Object.assign(a, updates);
-            }
-          }
-          if (table === 'agent_policies') {
-            for (const p of mockAgentPolicies) {
-              if (p[col] === val) Object.assign(p, updates);
-            }
-          }
-          return { error: null };
+        }
+        if (limitVal !== null) rows = rows.slice(0, limitVal);
+        return rows;
+      };
+
+      const builder: any = {
+        select: () => builder,
+        eq: (col: string, val: any) => {
+          filters.push((r) => r[col] === val);
+          return builder;
         },
-      }),
-    }),
+        is: (col: string, val: any) => {
+          filters.push((r) => (val === null ? r[col] == null : r[col] === val));
+          return builder;
+        },
+        order: () => builder,
+        limit: (n: number) => {
+          limitVal = n;
+          return builder;
+        },
+        insert: (record: any) => {
+          if (!mockTables[table]) mockTables[table] = [];
+          const items = (Array.isArray(record) ? record : [record]).map((r, i) => ({
+            id: r.id || `${table}-${Date.now()}-${i}`,
+            created_at: r.created_at || new Date().toISOString(),
+            updated_at: r.updated_at || new Date().toISOString(),
+            ...r,
+          }));
+          mockTables[table].push(...items);
+          pendingInsert = items;
+          return builder;
+        },
+        update: (updates: any) => {
+          pendingUpdate = updates;
+          return builder;
+        },
+        maybeSingle: async () => {
+          const rows = execRows();
+          return { data: rows[0] || null, error: null };
+        },
+        single: async () => {
+          const rows = execRows();
+          return rows[0]
+            ? { data: rows[0], error: null }
+            : { data: null, error: { message: 'Not found' } };
+        },
+        then: (resolve: any, reject: any) => {
+          try {
+            const rows = execRows();
+            return Promise.resolve({ data: rows, error: null }).then(resolve, reject);
+          } catch (e) {
+            return Promise.reject(e).then(resolve, reject);
+          }
+        },
+      };
+
+      return builder;
+    },
   };
 
   setTestSupabaseClient(mockSupabase);
@@ -126,6 +197,8 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
     resetPasskeyStore();
     setTestAccountCreator(null);
     setTestMirrorMock(null);
+    if (prevMpcKey !== undefined) process.env.PAIDX_MPC_SERVER_KEY = prevMpcKey;
+    else delete process.env.PAIDX_MPC_SERVER_KEY;
   });
 
   // --------------------------------------------------------------------------
@@ -135,12 +208,12 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
     resetPasskeyStore();
 
     // 1. Generate registration challenge
-    const regOptions = generatePasskeyRegistrationOptions(testUserId, testEmail);
+    const regOptions = await generatePasskeyRegistrationOptions(testUserId, testEmail);
     assert.ok(regOptions.challenge, 'Challenge must be generated');
     assert.strictEqual(regOptions.rp.name, 'PaidX Native MPC Wallet');
     assert.strictEqual(regOptions.user.displayName, testEmail);
 
-    // 2. Client completes WebAuthn registration
+    // 2. Client completes WebAuthn registration with authentic ECDSA P-256 public key
     const mockClientDataJSON = Buffer.from(
       JSON.stringify({
         type: 'webauthn.create',
@@ -150,33 +223,32 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
     ).toString('base64url');
 
     registeredCredentialId = 'cred_webauthn_' + Buffer.from('test-passkey-key').toString('hex');
-    const regResult = verifyPasskeyRegistration({
+    const regResult = await verifyPasskeyRegistration({
       userId: testUserId,
       credentialId: registeredCredentialId,
       clientDataJSON: mockClientDataJSON,
+      publicKeySpkiB64: passkeySpkiB64,
     });
 
     assert.strictEqual(regResult.success, true);
     assert.strictEqual(regResult.credential.credentialId, registeredCredentialId);
     assert.strictEqual(regResult.credential.userId, testUserId);
 
-    // 3. Subsequent authentication challenge
-    const authOptions = generatePasskeyAuthenticationOptions(testUserId);
+    // 3. Subsequent authentication challenge with real cryptographic assertion
+    const authOptions = await generatePasskeyAuthenticationOptions(testUserId);
     assert.ok(authOptions.challenge);
     assert.ok(authOptions.allowCredentials.length > 0);
 
-    const mockAuthClientDataJSON = Buffer.from(
-      JSON.stringify({
-        type: 'webauthn.get',
-        challenge: authOptions.challenge,
-        origin: 'http://localhost:3000',
-      })
-    ).toString('base64url');
-
-    const authResult = verifyPasskeyAuthentication({
-      userId: testUserId,
+    const assertion = signWebAuthnAssertion({
+      challenge: authOptions.challenge,
       credentialId: registeredCredentialId,
-      clientDataJSON: mockAuthClientDataJSON,
+      privateKey: passkeyPair.privateKey,
+      signCount: signCounter++,
+    });
+
+    const authResult = await verifyPasskeyAuthentication({
+      userId: testUserId,
+      ...assertion,
     });
 
     assert.strictEqual(authResult.success, true);
@@ -200,17 +272,23 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
       };
     });
 
+    const authOpts = await generatePasskeyAuthenticationOptions(testUserId);
+    const passkeyAssertion = signWebAuthnAssertion({
+      challenge: authOpts.challenge,
+      credentialId: registeredCredentialId,
+      privateKey: passkeyPair.privateKey,
+      signCount: signCounter++,
+    });
+
     const req = new Request('http://localhost:3000/api/wallets/mpc/create', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-session-token',
+      },
       body: JSON.stringify({
-        userId: testUserId,
         curve: 'secp256k1',
-        passkeyProof: {
-          verified: true,
-          credentialId: registeredCredentialId,
-          authMethod: 'passkey',
-        },
+        passkeyAssertion,
       }),
     });
 
@@ -427,15 +505,18 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
     // Re-register the key for recovery test
     defaultMpcSigner.registerMpcKey(createdThresholdKey);
 
-    // Attempt recovery WITHOUT passkey proof (e.g. email/OAuth only)
+    // Attempt recovery WITH valid session auth, but WITHOUT server-verified WebAuthn assertion
     const reqWithoutPasskey = new Request('http://localhost:3000/api/wallets/mpc/recover', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-session-token',
+      },
       body: JSON.stringify({
         accountId: nativeAccountId,
         userRecoveryShare,
         passkeyProof: {
-          verified: false,
+          verified: true,
           authMethod: 'oauth_or_email',
         },
       }),
@@ -453,18 +534,25 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
   // Requirement 6: Disaster Recovery with Passkey + Share 3 & Proactive Key Rotation
   // --------------------------------------------------------------------------
   await t.test('6: Passkey + Share 3 Disaster Recovery and Proactive Share Rotation', async () => {
-    // Attempt recovery WITH valid passkey proof and Share 3
+    const authOpts1 = await generatePasskeyAuthenticationOptions(testUserId);
+    const passkeyAssertion1 = signWebAuthnAssertion({
+      challenge: authOpts1.challenge,
+      credentialId: registeredCredentialId,
+      privateKey: passkeyPair.privateKey,
+      signCount: signCounter++,
+    });
+
+    // Attempt recovery WITH verified WebAuthn assertion and Share 3
     const reqWithPasskey = new Request('http://localhost:3000/api/wallets/mpc/recover', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-session-token',
+      },
       body: JSON.stringify({
         accountId: nativeAccountId,
         userRecoveryShare,
-        passkeyProof: {
-          verified: true,
-          credentialId: registeredCredentialId,
-          authMethod: 'passkey',
-        },
+        passkeyAssertion: passkeyAssertion1,
       }),
     });
 
@@ -487,16 +575,23 @@ test('Native MPC Wallet Architecture & Autonomous Agent Payments Suite', async (
     assert.strictEqual(body.publicKeyHex, createdThresholdKey.publicKeyHex);
 
     // Also test standalone share rotation route: POST /api/wallets/mpc/rotate
+    const authOpts2 = await generatePasskeyAuthenticationOptions(testUserId);
+    const passkeyAssertion2 = signWebAuthnAssertion({
+      challenge: authOpts2.challenge,
+      credentialId: registeredCredentialId,
+      privateKey: passkeyPair.privateKey,
+      signCount: signCounter++,
+    });
+
     const rotateReq = new Request('http://localhost:3000/api/wallets/mpc/rotate', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer valid-session-token',
+      },
       body: JSON.stringify({
         accountId: nativeAccountId,
-        passkeyProof: {
-          verified: true,
-          credentialId: registeredCredentialId,
-          authMethod: 'passkey',
-        },
+        passkeyAssertion: passkeyAssertion2,
       }),
     });
 

@@ -48,6 +48,27 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    if (
+      payment.status === 'submitting' ||
+      payment.status === 'signing' ||
+      payment.status === 'submitted'
+    ) {
+      return NextResponse.json(
+        { error: 'Payment is already in-flight or being processed.' },
+        { status: 409 }
+      );
+    }
+
+    if (payment.status === 'uncertain') {
+      return NextResponse.json(
+        {
+          error:
+            'Payment has uncertain on-chain settlement status. Reconcile against Hedera Mirror Node before taking further action.',
+        },
+        { status: 409 }
+      );
+    }
+
     if (payment.status !== 'approved') {
       return NextResponse.json(
         { error: `Payment cannot be executed: current status is "${payment.status}". Expected status: "approved".` },
@@ -55,26 +76,10 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    // Guard: approved -> submitting
-    const { data: locked, error: lockErr } = await supabase
-      .from('agent_payments')
-      .update({ status: 'submitting', updated_at: new Date().toISOString() })
-      .eq('id', payment.id)
-      .eq('status', 'approved')
-      .select()
-      .maybeSingle();
-
-    if (lockErr || !locked) {
-      return NextResponse.json(
-        { error: 'Payment is already being executed or not in approved state.' },
-        { status: 409 }
-      );
-    }
-
     const agent = payment.agent_connections;
     const wallet = agent?.wallets;
 
-    if (!wallet || !wallet.address) {
+    if (!agent || !wallet || !wallet.address) {
       return NextResponse.json({ error: 'Missing authorized Hedera wallet for this agent' }, { status: 400 });
     }
 
@@ -94,6 +99,7 @@ export async function POST(req: NextRequest) {
       ? payment.idempotency_key.replace(`${agent.id}:`, '')
       : `approved-${payment.id}`;
 
+    // orchestrateAgentPayment performs the single atomic CAS (approved -> submitting)
     const result = await orchestrateAgentPayment(agentContext, {
       recipient: payment.recipient,
       amount: displayAmount,
@@ -104,7 +110,10 @@ export async function POST(req: NextRequest) {
     });
 
     if (!result.success) {
-      return NextResponse.json(result, { status: 502 });
+      const isConflict =
+        result.error?.includes('CONCURRENT_EXECUTION') ||
+        result.error?.includes('ALREADY_SETTLED');
+      return NextResponse.json(result, { status: isConflict ? 409 : 502 });
     }
 
     return NextResponse.json(result);

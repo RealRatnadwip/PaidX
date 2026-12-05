@@ -19417,7 +19417,44 @@ var PAIDX_BACKEND_URL = getBackendUrl();
 var MAX_REQUEST_SIZE_BYTES = 2 * 1024 * 1024;
 var SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
 var TOKEN_CACHE_TTL_MS = 10 * 1e3;
-var SESSION_SECRET = process.env.MCP_SESSION_SECRET || process.env.SUPABASE_SECRET_KEY || "paidx_mcp_durable_session_signing_secret_v1";
+function resolveSessionSecret() {
+  const configured = process.env.MCP_SESSION_SECRET || process.env.INTERNAL_MCP_SECRET || process.env.SUPABASE_SECRET_KEY;
+  if (configured && configured.trim().length > 0) {
+    return configured.trim();
+  }
+  if (process.env.NODE_ENV === "production") {
+    throw new Error(
+      "[MCP Security Error] MCP_SESSION_SECRET (or SUPABASE_SECRET_KEY) must be configured in production."
+    );
+  }
+  return "paidx_mcp_dev_test_session_secret";
+}
+var SESSION_SECRET = resolveSessionSecret();
+function getBackendOAuthUrl(backendUrl = getBackendUrl()) {
+  return backendUrl.replace(/\/api\/mcp\/?$/, "/api/mcp/oauth");
+}
+async function callBackendOAuthStore(payload, backendUrl = getBackendUrl()) {
+  try {
+    const res = await fetch(getBackendOAuthUrl(backendUrl), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-paidx-mcp-secret": SESSION_SECRET
+      },
+      body: JSON.stringify(payload)
+    });
+    if (res.status === 404 || res.status === 401) {
+      return { supported: false };
+    }
+    if (!res.ok) {
+      return { supported: false };
+    }
+    const data = await res.json();
+    return { supported: true, data };
+  } catch {
+    return { supported: false };
+  }
+}
 var sessions = /* @__PURE__ */ new Map();
 var revokedTokenIds = /* @__PURE__ */ new Set();
 var tokenValidationCache = /* @__PURE__ */ new Map();
@@ -19654,6 +19691,19 @@ async function validateAuthHeader(authHeader, backendUrl = getBackendUrl(), orig
       };
     }
     const mappedAgentToken = oauthCheck.payload.agentToken;
+    const revokeProbe = await callBackendOAuthStore(
+      { action: "is_token_revoked", tokenId: oauthCheck.payload.tokenId },
+      backendUrl
+    );
+    if (revokeProbe.supported && revokeProbe.data?.revoked) {
+      const revErr = "OAuth token has been revoked";
+      return {
+        valid: false,
+        error: revErr,
+        code: -32001,
+        wwwAuthHeader: getWwwAuthenticateHeader(origin, revErr)
+      };
+    }
     const backendCheck = await validateAgentTokenWithBackend(mappedAgentToken, backendUrl);
     if (!backendCheck.valid) {
       return {

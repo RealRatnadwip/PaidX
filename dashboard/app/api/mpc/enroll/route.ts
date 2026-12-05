@@ -38,9 +38,10 @@ export async function POST(req: NextRequest) {
 
     const supabase = createServerSupabaseClient();
 
-    // 1. Resolve Target Wallet
+    // 1. Resolve Target Wallet & Enforce Ownership
     let targetAccountId = accountId;
     let targetEvmAddress = '';
+    let resolvedWalletId = walletId;
 
     if (walletId) {
       const { data: wallet, error } = await supabase
@@ -55,6 +56,20 @@ export async function POST(req: NextRequest) {
       }
       targetAccountId = wallet.address;
       targetEvmAddress = wallet.evm_address || '';
+    } else if (accountId) {
+      const { data: wallet } = await supabase
+        .from('wallets')
+        .select('*')
+        .eq('address', String(accountId).trim())
+        .maybeSingle();
+
+      if (wallet && (wallet as any).user_id !== user.id) {
+        return NextResponse.json({ error: 'Forbidden: Target wallet belongs to another user' }, { status: 403 });
+      }
+      if (wallet) {
+        resolvedWalletId = (wallet as any).id;
+        targetEvmAddress = (wallet as any).evm_address || '';
+      }
     }
 
     if (!targetAccountId) {
@@ -94,10 +109,17 @@ export async function POST(req: NextRequest) {
         thresholdKey,
         userSignatureHex,
         preparedUpdate,
+        userId: user.id,
+        walletId: resolvedWalletId,
       });
 
-      // Update wallet verification metadata in database
-      if (walletId) {
+      if (!result.success || !result.onChainVerified) {
+        const statusCode = result.status === 'uncertain' ? 504 : 502;
+        return NextResponse.json({ success: false, result, error: result.error }, { status: statusCode });
+      }
+
+      // Update wallet verification metadata in database ONLY after on-chain verification
+      if (resolvedWalletId) {
         await supabase
           .from('wallets')
           .update({
@@ -116,7 +138,7 @@ export async function POST(req: NextRequest) {
             },
             updated_at: new Date().toISOString(),
           })
-          .eq('id', walletId)
+          .eq('id', resolvedWalletId)
           .eq('user_id', user.id);
       }
 

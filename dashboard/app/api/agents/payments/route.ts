@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
     const supabase = createServerSupabaseClient();
     const { data: payments, error } = await supabase
       .from('agent_payments')
-      .select('*')
+      .select('*, agent_connections(id, agent_name)')
       .eq('user_id', user.id)
       .order('created_at', { ascending: false })
       .limit(50);

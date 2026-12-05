@@ -1,5 +1,6 @@
 import 'server-only';
 import { query } from './neon';
+import { jwtVerify, createRemoteJWKSet, type JWTPayload } from 'jose';
 
 interface Filter {
   column: string;
@@ -129,6 +130,30 @@ export class NeonQueryBuilder {
     onrejected?: ((reason: any) => TResult2 | PromiseLike<TResult2>) | null
   ): Promise<TResult1 | TResult2> {
     return this.execute().then(onfulfilled, onrejected);
+  }
+
+  private formatRowResult(rows: any[]): { data: any; error: any } {
+    if (this.wantSingle) {
+      if (rows.length === 1) {
+        return { data: rows[0], error: null };
+      }
+      return {
+        data: null,
+        error: { message: rows.length === 0 ? 'JSON object not found' : 'Multiple rows found', code: 'PGRST116' },
+      };
+    }
+
+    if (this.wantMaybeSingle) {
+      if (rows.length > 1) {
+        return {
+          data: null,
+          error: { message: 'Multiple rows found', code: 'PGRST116' },
+        };
+      }
+      return { data: rows.length === 1 ? rows[0] : null, error: null };
+    }
+
+    return { data: rows, error: null };
   }
 
   private buildWhereClause(params: any[]): string {
@@ -282,21 +307,7 @@ export class NeonQueryBuilder {
       }
     }
 
-    if (this.wantSingle) {
-      if (rows.length === 1) {
-        return { data: rows[0], error: null };
-      }
-      return {
-        data: null,
-        error: { message: rows.length === 0 ? 'JSON object not found' : 'Multiple rows found', code: 'PGRST116' },
-      };
-    }
-
-    if (this.wantMaybeSingle) {
-      return { data: rows.length > 0 ? rows[0] : null, error: null };
-    }
-
-    return { data: rows, error: null };
+    return this.formatRowResult(rows);
   }
 
   private async executeInsert(): Promise<{ data: any; error: any }> {
@@ -321,13 +332,19 @@ export class NeonQueryBuilder {
       }
     }
 
+    if (this.wantSingle || this.wantMaybeSingle) {
+      return this.formatRowResult(insertedRows);
+    }
+
     const data = isArray ? insertedRows : insertedRows[0] || null;
     return { data, error: null };
   }
 
   private async executeUpdate(): Promise<{ data: any; error: any }> {
     const keys = Object.keys(this.updatePayload || {});
-    if (keys.length === 0) return { data: null, error: null };
+    if (keys.length === 0) {
+      return this.formatRowResult([]);
+    }
 
     const params: any[] = [];
     const setClauses = keys.map((k) => {
@@ -339,10 +356,7 @@ export class NeonQueryBuilder {
     const sqlText = `UPDATE "${this.tableName}" SET ${setClauses.join(', ')}${whereSql} RETURNING *`;
     const rows = await query(sqlText, params);
 
-    if (this.wantSingle) {
-      return { data: rows[0] || null, error: null };
-    }
-    return { data: rows, error: null };
+    return this.formatRowResult(rows || []);
   }
 
   private async executeDelete(): Promise<{ data: any; error: any }> {
@@ -350,7 +364,7 @@ export class NeonQueryBuilder {
     const whereSql = this.buildWhereClause(params);
     const sqlText = `DELETE FROM "${this.tableName}"${whereSql} RETURNING *`;
     const rows = await query(sqlText, params);
-    return { data: rows, error: null };
+    return this.formatRowResult(rows || []);
   }
 
   private async executeUpsert(): Promise<{ data: any; error: any }> {
@@ -400,6 +414,61 @@ export class NeonQueryBuilder {
   }
 }
 
+let testJwtVerifier: ((token: string) => Promise<JWTPayload>) | null = null;
+const cachedJwksByUrl = new Map<string, ReturnType<typeof createRemoteJWKSet>>();
+
+export function setTestJwtVerifier(verifier: ((token: string) => Promise<JWTPayload>) | null) {
+  testJwtVerifier = verifier;
+}
+
+function getSupabaseIssuer(): string | undefined {
+  const supabaseUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  if (!supabaseUrl || supabaseUrl.includes('placeholder.supabase.co')) {
+    return undefined;
+  }
+  return `${supabaseUrl.replace(/\/$/, '')}/auth/v1`;
+}
+
+async function verifySupabaseJwt(token: string): Promise<JWTPayload> {
+  // Reject non-3-part JWTs (e.g. raw UUIDs, empty strings, malformed tokens)
+  const cleanToken = token.replace(/^Bearer\s+/i, '').trim();
+  const segments = cleanToken.split('.');
+  if (segments.length !== 3 || segments.some((s) => !s.length)) {
+    throw new Error('Malformed JWT: expected 3 compact JWS segments.');
+  }
+
+  const issuer = getSupabaseIssuer();
+  const verifyOptions = {
+    ...(issuer ? { issuer } : {}),
+    audience: 'authenticated',
+    clockTolerance: 5,
+  };
+
+  if (testJwtVerifier) {
+    return testJwtVerifier(cleanToken);
+  }
+
+  const jwtSecret = process.env.SUPABASE_JWT_SECRET;
+  if (jwtSecret && jwtSecret.trim().length > 0) {
+    const secretBytes = new TextEncoder().encode(jwtSecret.trim());
+    const { payload } = await jwtVerify(cleanToken, secretBytes, verifyOptions);
+    return payload;
+  }
+
+  if (issuer) {
+    const jwksUrl = `${issuer}/.well-known/jwks.json`;
+    let jwks = cachedJwksByUrl.get(jwksUrl);
+    if (!jwks) {
+      jwks = createRemoteJWKSet(new URL(jwksUrl));
+      cachedJwksByUrl.set(jwksUrl, jwks);
+    }
+    const { payload } = await jwtVerify(cleanToken, jwks, verifyOptions);
+    return payload;
+  }
+
+  throw new Error('JWT verification failed: neither SUPABASE_JWT_SECRET nor NEXT_PUBLIC_SUPABASE_URL JWKS is configured.');
+}
+
 /**
  * Neon Database Client adapter mimicking Supabase PostgREST & Auth client,
  * backed entirely by Neon Postgres via '@neondatabase/serverless'.
@@ -427,79 +496,82 @@ export class NeonDatabaseClient {
 
   auth = {
     getUser: async (token?: string): Promise<{ data: { user: any | null }; error: any }> => {
-      if (!token) {
+      if (!token || typeof token !== 'string') {
         return { data: { user: null }, error: { message: 'No authorization token provided' } };
       }
 
       try {
-        // 1. If it's a JWT, parse payload sub
-        let userId: string | null = null;
-        let userEmail: string | null = null;
-        let rawMeta: any = {};
+        // Strictly verify cryptographic JWT signature, expiration, issuer, and audience.
+        // Never decode unverified claims or accept arbitrary client-supplied UUIDs.
+        const payload = await verifySupabaseJwt(token);
+        const userId = typeof payload.sub === 'string' ? payload.sub.trim() : '';
+        const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-        if (token.includes('.')) {
-          const parts = token.split('.');
-          if (parts.length >= 2) {
-            try {
-              const decoded = JSON.parse(Buffer.from(parts[1], 'base64').toString('utf8'));
-              userId = decoded.sub || decoded.id;
-              userEmail = decoded.email;
-              rawMeta = decoded.user_metadata || {};
-            } catch {
-              // fallback
-            }
-          }
-        } else {
-          // Token is a raw user ID or token string
-          userId = token;
+        if (!userId || !uuidRegex.test(userId)) {
+          return { data: { user: null }, error: { message: 'Invalid JWT subject claim' } };
         }
 
-        if (userId) {
-          const users = await query<any>(
-            `SELECT id, email, phone, raw_user_meta_data, created_at FROM auth.users WHERE id::text = $1 OR email = $1 LIMIT 1`,
-            [userId]
-          );
+        const userEmail = typeof payload.email === 'string' ? payload.email : null;
+        const userPhone = typeof (payload as any).phone === 'string' ? (payload as any).phone : null;
+        const rawMeta =
+          payload.user_metadata && typeof payload.user_metadata === 'object'
+            ? payload.user_metadata
+            : {};
 
-          if (users && users.length > 0) {
-            const u = users[0];
-            return {
-              data: {
-                user: {
-                  id: u.id,
-                  email: u.email,
-                  phone: u.phone,
-                  user_metadata: u.raw_user_meta_data || {},
-                  created_at: u.created_at,
-                },
-              },
-              error: null,
-            };
-          }
+        const users = await query<any>(
+          `SELECT id, email, phone, raw_user_meta_data, created_at FROM auth.users WHERE id::text = $1 LIMIT 1`,
+          [userId]
+        );
 
-          // If valid UUID format, upsert into auth.users so foreign keys succeed
-          const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-          if (uuidRegex.test(userId)) {
-            const newUsers = await query<any>(
-              `INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET updated_at = NOW() RETURNING *`,
-              [userId, userEmail || `user_${userId.slice(0, 8)}@paidx.app`, JSON.stringify(rawMeta)]
-            );
-            const u = newUsers[0];
-            return {
-              data: {
-                user: {
-                  id: u.id,
-                  email: u.email,
-                  phone: u.phone,
-                  user_metadata: u.raw_user_meta_data || {},
-                  created_at: u.created_at,
-                },
+        if (users && users.length > 0) {
+          const u = users[0];
+          return {
+            data: {
+              user: {
+                id: u.id,
+                email: u.email,
+                phone: u.phone,
+                user_metadata: u.raw_user_meta_data || {},
+                created_at: u.created_at,
               },
-              error: null,
-            };
-          }
+            },
+            error: null,
+          };
         }
 
-        return { data: { user: null }, error: { message: 'User not found' } };
+        // Only after full cryptographic JWT verification, sync the authenticated Supabase user
+        // into Neon's auth.users mirror table if needed so FK relations remain intact.
+        const syncedUsers = await query<any>(
+          `INSERT INTO auth.users (id, email, raw_user_meta_data) VALUES ($1, $2, $3) ON CONFLICT (id) DO UPDATE SET updated_at = NOW() RETURNING *`,
+          [userId, userEmail || `user_${userId.slice(0, 8)}@paidx.app`, JSON.stringify(rawMeta)]
+        );
+        if (syncedUsers && syncedUsers.length > 0) {
+          const u = syncedUsers[0];
+          return {
+            data: {
+              user: {
+                id: u.id,
+                email: u.email,
+                phone: u.phone ?? userPhone,
+                user_metadata: u.raw_user_meta_data || rawMeta,
+                created_at: u.created_at,
+              },
+            },
+            error: null,
+          };
+        }
+
+        return {
+          data: {
+            user: {
+              id: userId,
+              email: userEmail,
+              phone: userPhone,
+              user_metadata: rawMeta,
+            },
+          },
+          error: null,
+        };
       } catch (err: any) {
         return { data: { user: null }, error: { message: err?.message || 'Authentication error' } };
       }

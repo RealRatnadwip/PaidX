@@ -7,6 +7,12 @@ import {
 } from '@hiero-ledger/sdk';
 import type { IWalletSigningProvider, SignerPublicKeyInfo } from './types';
 import { getMirrorAccount, type MirrorAccount } from '../mirrorNode';
+import { MpcKeyStore } from './keyStore';
+import {
+  saveDelegatedSessionToDb,
+  loadActiveDelegatedSessionsForAccount,
+  revokeDelegatedSessionInDb,
+} from './mpcStore';
 
 /**
  * Normalizes account ID string (e.g. "0.0.5449100" -> "0_0_5449100") for environment variable lookups.
@@ -81,6 +87,8 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
   // Secure agent session key registry: accountId -> (agentId -> PrivateKey)
   private delegatedSessionRegistry = new Map<string, Map<string, PrivateKey>>();
 
+  private keyStore = new MpcKeyStore();
+
   /**
    * Registers a dedicated signing key for an account (e.g. during onboarding or automated tests).
    */
@@ -127,7 +135,34 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
   }
 
   /**
-   * Instantly unregisters an agent's delegated session key on revocation.
+   * Registers a delegated agent session key granted by the user and persists it encrypted in PostgreSQL.
+   */
+  public async persistAgentSessionKey(params: {
+    agentId: string;
+    userId: string;
+    walletId: string;
+    accountId: string;
+    keyDerOrHex: string;
+  }): Promise<PrivateKey> {
+    const privKey = this.registerAgentSessionKey(
+      params.agentId,
+      params.accountId,
+      params.keyDerOrHex
+    );
+    const encryptedSessionKey = this.keyStore.encryptShare(params.keyDerOrHex);
+    await saveDelegatedSessionToDb({
+      agentId: params.agentId,
+      userId: params.userId,
+      walletId: params.walletId,
+      accountId: params.accountId,
+      publicKeyHex: privKey.publicKey.toStringRaw(),
+      encryptedSessionKey,
+    });
+    return privKey;
+  }
+
+  /**
+   * Instantly unregisters an agent's delegated session key on revocation (in-memory + DB).
    */
   public unregisterAgentSessionKey(agentId: string): void {
     for (const [accountId, agentMap] of this.delegatedSessionRegistry.entries()) {
@@ -139,6 +174,22 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
         }
       }
     }
+  }
+
+  /**
+   * Revokes an agent's delegated session key in both memory and PostgreSQL.
+   */
+  public async revokeAgentSessionKeyAsync(agentId: string): Promise<void> {
+    this.unregisterAgentSessionKey(agentId);
+    await revokeDelegatedSessionInDb(agentId);
+  }
+
+  /**
+   * Clears warm caches (used in restart/cold-start hydration tests).
+   */
+  public clearWarmCache(): void {
+    this.accountKeyRegistry.clear();
+    this.delegatedSessionRegistry.clear();
   }
 
   /**
@@ -203,12 +254,43 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
     return null;
   }
 
+  /**
+   * Resolves the PrivateKey for an account, hydrating encrypted delegated session keys from
+   * PostgreSQL if not already present in the warm cache.
+   */
+  private async resolvePrivateKeyForAccountAsync(accountId: string): Promise<PrivateKey | null> {
+    const cleanId = accountId.trim();
+
+    try {
+      const dbSessions = await loadActiveDelegatedSessionsForAccount(cleanId);
+      if (dbSessions.length > 0) {
+        const latest = dbSessions[dbSessions.length - 1];
+        const decryptedKey = this.keyStore.decryptShare(latest.encryptedSessionKey);
+        return this.registerAgentSessionKey(latest.agentId, cleanId, decryptedKey);
+      }
+    } catch (err) {
+      if (
+        err instanceof Error &&
+        (err.message.includes('MPC Configuration Error') ||
+          err.message.includes('Unsupported state or unable to authenticate data'))
+      ) {
+        throw err;
+      }
+    }
+
+    return this.resolvePrivateKeyForAccount(cleanId);
+  }
+
   public async canSign(accountId: string): Promise<boolean> {
-    return this.resolvePrivateKeyForAccount(accountId) !== null;
+    try {
+      return (await this.resolvePrivateKeyForAccountAsync(accountId)) !== null;
+    } catch {
+      return false;
+    }
   }
 
   public async getPublicKey(accountId: string): Promise<SignerPublicKeyInfo> {
-    const privateKey = this.resolvePrivateKeyForAccount(accountId);
+    const privateKey = await this.resolvePrivateKeyForAccountAsync(accountId);
     if (!privateKey) {
       throw new Error(
         `[Security Exception] No authorized signer configured for account "${accountId}". Global operator fallback is prohibited.`
@@ -230,7 +312,7 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
     transaction: TransferTransaction
   ): Promise<TransferTransaction> {
     const cleanId = accountId.trim();
-    const privateKey = this.resolvePrivateKeyForAccount(cleanId);
+    const privateKey = await this.resolvePrivateKeyForAccountAsync(cleanId);
 
     if (!privateKey) {
       throw new Error(

@@ -1,7 +1,7 @@
 "use strict";
 /**
  * PaidX MCP Tools Definitions
- * Standard schema definitions for all 16 Model Context Protocol tools.
+ * Standard schema definitions for all 21 Model Context Protocol tools.
  */
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.MCP_TOOL_DEFINITIONS = void 0;
