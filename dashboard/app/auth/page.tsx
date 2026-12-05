@@ -3,6 +3,7 @@
 import React, { useState, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { PaidXLogo } from '@/components/ui/PaidXLogo';
+import { AccountRecoveryModal } from '@/components/auth/AccountRecoveryModal';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
@@ -28,6 +29,7 @@ export default function AuthPage() {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMessage, setInfoMessage] = useState<string | null>(null);
+  const [showRecoveryModal, setShowRecoveryModal] = useState(false);
 
   // Clear any stale local session on auth page visit
   useEffect(() => {
@@ -321,6 +323,18 @@ export default function AuthPage() {
               <span>{mode === 'register' ? 'Create Account & Continue' : 'Sign In to Console'}</span>
               <ArrowRight className="w-4 h-4 ml-1" />
             </Button>
+
+            {mode === 'login' && (
+              <div className="text-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => setShowRecoveryModal(true)}
+                  className="text-xs font-archivo text-[#1749F5] dark:text-[#7C9BFF] hover:underline"
+                >
+                  Forgot password or email? Ask Admin / Supervisor
+                </button>
+              </div>
+            )}
           </form>
 
           {/* Passkey Alternative */}
@@ -343,6 +357,12 @@ export default function AuthPage() {
           Non-custodial Native MPC accounts on Hedera Testnet (Chain ID: 296)
         </div>
       </div>
+
+      <AccountRecoveryModal
+        isOpen={showRecoveryModal}
+        onClose={() => setShowRecoveryModal(false)}
+        defaultEmail={email}
+      />
     </div>
   );
 }
