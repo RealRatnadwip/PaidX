@@ -19410,49 +19410,127 @@ var MCP_TOOL_DEFINITIONS = [
 
 // src/server.ts
 var PORT = parseInt(process.env.PORT || process.env.MCP_PORT || "3002", 10);
+var PRODUCTION_BACKEND_URL = "https://console.paidx.cc/api/mcp";
+var LOCAL_BACKEND_URL = "http://localhost:3000/api/mcp";
+var PRODUCTION_PUBLIC_MCP_ORIGIN = "https://agents.paidx.cc";
+var LOCAL_PUBLIC_MCP_ORIGIN = "http://localhost:3002";
+var PUBLIC_MCP_ONLY_HOSTS = /* @__PURE__ */ new Set(["agents.paidx.cc", "mcp-paidx.onrender.com"]);
+function normalizeBackendUrl(rawUrl) {
+  const trimmed = (rawUrl || "").trim();
+  if (!trimmed) {
+    throw new Error("[MCP Config Error] PAIDX_BACKEND_URL must not be empty.");
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error(
+      `[MCP Config Error] Invalid PAIDX_BACKEND_URL "${trimmed}": must be a valid HTTP(S) URL.`
+    );
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error(
+      `[MCP Config Error] Invalid PAIDX_BACKEND_URL protocol "${parsed.protocol}". Expected https: or http:.`
+    );
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (PUBLIC_MCP_ONLY_HOSTS.has(host)) {
+    throw new Error(
+      `[MCP Config Error] PAIDX_BACKEND_URL must point to the dashboard backend (e.g. ${PRODUCTION_BACKEND_URL}), not the public MCP server domain "${host}".`
+    );
+  }
+  let pathname = parsed.pathname.replace(/\/+$/, "");
+  pathname = pathname.replace(/(?:\/api\/mcp)+/g, "/api/mcp");
+  pathname = pathname.replace(/(\/api\/mcp)(?:\/oauth)+$/g, "$1");
+  if (!pathname || pathname === "/") {
+    pathname = "/api/mcp";
+  } else if (!pathname.endsWith("/api/mcp")) {
+    throw new Error(
+      `[MCP Config Error] PAIDX_BACKEND_URL path "${pathname}" must end with "/api/mcp" (e.g. ${PRODUCTION_BACKEND_URL}).`
+    );
+  }
+  return `${parsed.origin}${pathname}`;
+}
 function getBackendUrl() {
-  return process.env.PAIDX_BACKEND_URL || (process.env.NODE_ENV === "production" ? "https://paidx-backend.vercel.app/api/mcp" : "http://localhost:3000/api/mcp");
+  const configured = process.env.PAIDX_BACKEND_URL;
+  if (configured !== void 0 && configured.trim().length > 0) {
+    return normalizeBackendUrl(configured);
+  }
+  return process.env.NODE_ENV === "production" ? PRODUCTION_BACKEND_URL : LOCAL_BACKEND_URL;
 }
 var PAIDX_BACKEND_URL = getBackendUrl();
 var MAX_REQUEST_SIZE_BYTES = 2 * 1024 * 1024;
 var SESSION_TTL_MS = 24 * 60 * 60 * 1e3;
 var TOKEN_CACHE_TTL_MS = 10 * 1e3;
+function getConfiguredMcpSessionSecret() {
+  return (process.env.MCP_SESSION_SECRET || "").trim();
+}
 function resolveSessionSecret() {
-  const configured = process.env.MCP_SESSION_SECRET || process.env.INTERNAL_MCP_SECRET || process.env.SUPABASE_SECRET_KEY;
-  if (configured && configured.trim().length > 0) {
-    return configured.trim();
+  const configured = getConfiguredMcpSessionSecret();
+  if (configured.length > 0) {
+    return configured;
   }
   if (process.env.NODE_ENV === "production") {
     throw new Error(
-      "[MCP Security Error] MCP_SESSION_SECRET (or SUPABASE_SECRET_KEY) must be configured in production."
+      "[MCP Security Error] MCP_SESSION_SECRET must be configured in production."
     );
   }
   return "paidx_mcp_dev_test_session_secret";
 }
-var SESSION_SECRET = resolveSessionSecret();
 function getBackendOAuthUrl(backendUrl = getBackendUrl()) {
-  return backendUrl.replace(/\/api\/mcp\/?$/, "/api/mcp/oauth");
+  const normalizedBackend = normalizeBackendUrl(backendUrl);
+  return `${normalizedBackend}/oauth`;
 }
 async function callBackendOAuthStore(payload, backendUrl = getBackendUrl()) {
+  const targetUrl = getBackendOAuthUrl(backendUrl);
+  const internalSecret = getConfiguredMcpSessionSecret();
+  if (!internalSecret) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error(
+        "[MCP Security Error] MCP_SESSION_SECRET is required to authenticate internal OAuth persistence calls."
+      );
+    }
+    return {
+      supported: false,
+      error: "MCP_SESSION_SECRET is not configured for backend OAuth persistence"
+    };
+  }
   try {
-    const res = await fetch(getBackendOAuthUrl(backendUrl), {
+    const res = await fetch(targetUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        "x-paidx-mcp-secret": SESSION_SECRET
+        "x-paidx-mcp-secret": internalSecret
       },
       body: JSON.stringify(payload)
     });
-    if (res.status === 404 || res.status === 401) {
-      return { supported: false };
+    if (res.status === 401 || res.status === 403 || res.status === 503) {
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        supported: true,
+        authError: true,
+        status: res.status,
+        error: errBody?.error || `Internal OAuth store authentication failed (HTTP ${res.status})`
+      };
+    }
+    if (res.status === 404) {
+      return { supported: false, status: 404 };
     }
     if (!res.ok) {
-      return { supported: false };
+      const errBody = await res.json().catch(() => ({}));
+      return {
+        supported: false,
+        status: res.status,
+        error: errBody?.error || `Internal OAuth store error (HTTP ${res.status})`
+      };
     }
     const data = await res.json();
-    return { supported: true, data };
-  } catch {
-    return { supported: false };
+    return { supported: true, status: res.status, data };
+  } catch (err) {
+    return {
+      supported: false,
+      error: err instanceof Error ? err.message : "Backend OAuth persistence request failed"
+    };
   }
 }
 var sessions = /* @__PURE__ */ new Map();
@@ -19474,7 +19552,7 @@ function getServerOrigin(req) {
     const proto = req.headers["x-forwarded-proto"] || (req.headers.host.includes("localhost") || req.headers.host.includes("127.0.0.1") ? "http" : "https");
     return `${proto}://${req.headers.host}`;
   }
-  return process.env.NODE_ENV === "production" ? "https://mcp-paidx.onrender.com" : "http://localhost:3002";
+  return process.env.NODE_ENV === "production" ? PRODUCTION_PUBLIC_MCP_ORIGIN : LOCAL_PUBLIC_MCP_ORIGIN;
 }
 function getWwwAuthenticateHeader(origin, error2) {
   const prmUrl = `${origin}/.well-known/oauth-protected-resource`;
@@ -19493,7 +19571,7 @@ function generateDurableSessionId(bearerToken) {
     createdAt: Date.now()
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const signature = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   return `paidx_sess_${payloadB64}.${signature}`;
 }
 function verifyDurableSessionId(sessionId, bearerToken) {
@@ -19528,7 +19606,7 @@ function verifyDurableSessionId(sessionId, bearerToken) {
   }
   const payloadB64 = rawPart.slice(0, dotIndex);
   const providedSig = rawPart.slice(dotIndex + 1);
-  const expectedSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const expectedSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   try {
     const bufProvided = Buffer.from(providedSig);
     const bufExpected = Buffer.from(expectedSig);
@@ -19647,7 +19725,7 @@ function generateAuthorizationCode(params) {
     createdAt: Date.now()
   };
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const signature = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const signature = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   return `paidx_code_${payloadB64}.${signature}`;
 }
 function verifyAuthorizationCode(code) {
@@ -19661,7 +19739,7 @@ function verifyAuthorizationCode(code) {
   }
   const payloadB64 = raw.slice(0, dotIndex);
   const providedSig = raw.slice(dotIndex + 1);
-  const expectedSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const expectedSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   const bufProvided = Buffer.from(providedSig);
   const bufExpected = Buffer.from(expectedSig);
   if (bufProvided.length !== bufExpected.length || !(0, import_crypto.timingSafeEqual)(bufProvided, bufExpected)) {
@@ -19695,7 +19773,7 @@ function generateOAuthTokens(agentToken, clientId, scope = "mcp:tools") {
     // 24 hours
   };
   const accessB64 = Buffer.from(JSON.stringify(accessPayload)).toString("base64url");
-  const accessSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(accessB64).digest("base64url");
+  const accessSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(accessB64).digest("base64url");
   const accessToken = `paidx_oat_${accessB64}.${accessSig}`;
   const refreshPayload = {
     tokenId: (0, import_crypto.randomUUID)(),
@@ -19708,7 +19786,7 @@ function generateOAuthTokens(agentToken, clientId, scope = "mcp:tools") {
     // 30 days
   };
   const refreshB64 = Buffer.from(JSON.stringify(refreshPayload)).toString("base64url");
-  const refreshSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(refreshB64).digest("base64url");
+  const refreshSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(refreshB64).digest("base64url");
   const refreshToken = `paidx_ort_${refreshB64}.${refreshSig}`;
   return {
     access_token: accessToken,
@@ -19729,7 +19807,7 @@ function verifyOAuthAccessToken(token) {
   }
   const payloadB64 = raw.slice(0, dotIndex);
   const providedSig = raw.slice(dotIndex + 1);
-  const expectedSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const expectedSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   const bufProvided = Buffer.from(providedSig);
   const bufExpected = Buffer.from(expectedSig);
   if (bufProvided.length !== bufExpected.length || !(0, import_crypto.timingSafeEqual)(bufProvided, bufExpected)) {
@@ -19764,7 +19842,7 @@ function verifyOAuthRefreshToken(token) {
   }
   const payloadB64 = raw.slice(0, dotIndex);
   const providedSig = raw.slice(dotIndex + 1);
-  const expectedSig = (0, import_crypto.createHmac)("sha256", SESSION_SECRET).update(payloadB64).digest("base64url");
+  const expectedSig = (0, import_crypto.createHmac)("sha256", resolveSessionSecret()).update(payloadB64).digest("base64url");
   const bufProvided = Buffer.from(providedSig);
   const bufExpected = Buffer.from(expectedSig);
   if (bufProvided.length !== bufExpected.length || !(0, import_crypto.timingSafeEqual)(bufProvided, bufExpected)) {
@@ -19816,6 +19894,15 @@ async function validateAuthHeader(authHeader, backendUrl = getBackendUrl(), orig
       { action: "is_token_revoked", tokenId: oauthCheck.payload.tokenId },
       backendUrl
     );
+    if (revokeProbe.authError || process.env.NODE_ENV === "production" && !revokeProbe.supported) {
+      const storeErr = revokeProbe.error || "OAuth revocation verification unavailable";
+      return {
+        valid: false,
+        error: storeErr,
+        code: -32001,
+        wwwAuthHeader: getWwwAuthenticateHeader(origin, storeErr)
+      };
+    }
     if (revokeProbe.supported && revokeProbe.data?.revoked) {
       const revErr = "OAuth token has been revoked";
       return {
@@ -20057,7 +20144,17 @@ async function handleClientRegistration(req, res) {
     client_id_issued_at: issuedAt
   };
   registeredClients.set(clientId, clientInfo);
-  await callBackendOAuthStore({ action: "register_client", client: clientInfo });
+  const regRes = await callBackendOAuthStore({ action: "register_client", client: clientInfo });
+  if (regRes.authError || process.env.NODE_ENV === "production" && !regRes.supported) {
+    res.writeHead(regRes.authError ? 500 : 502, { "Content-Type": "application/json" });
+    res.end(
+      JSON.stringify({
+        error: "server_error",
+        error_description: regRes.error || "Failed to persist OAuth client registration"
+      })
+    );
+    return;
+  }
   res.writeHead(201, {
     "Content-Type": "application/json",
     "Cache-Control": "no-store"
@@ -20243,7 +20340,7 @@ async function handleOAuthAuthorize(req, res) {
     });
     const decodedAuthCode = verifyAuthorizationCode(code);
     if (decodedAuthCode.valid && decodedAuthCode.payload) {
-      await callBackendOAuthStore({
+      const storeRes = await callBackendOAuthStore({
         action: "store_auth_code",
         codeId: decodedAuthCode.payload.codeId,
         clientId,
@@ -20253,6 +20350,16 @@ async function handleOAuthAuthorize(req, res) {
         scope,
         expiresAt: decodedAuthCode.payload.createdAt + 10 * 60 * 1e3
       });
+      if (storeRes.authError || process.env.NODE_ENV === "production" && !storeRes.supported) {
+        res.writeHead(storeRes.authError ? 500 : 502, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            error: "server_error",
+            error_description: storeRes.error || "Failed to persist OAuth authorization code"
+          })
+        );
+        return;
+      }
     }
     if (req.headers.accept?.includes("application/json")) {
       const target = redirectUri ? `${redirectUri}?code=${encodeURIComponent(code)}${state ? `&state=${encodeURIComponent(state)}` : ""}` : "";
@@ -20346,6 +20453,16 @@ async function handleOAuthToken(req, res) {
       action: "consume_auth_code",
       codeId: payload.codeId
     });
+    if (consumeRes.authError || process.env.NODE_ENV === "production" && !consumeRes.supported) {
+      res.writeHead(consumeRes.authError ? 500 : 502, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "server_error",
+          error_description: consumeRes.error || "OAuth authorization code store unavailable"
+        })
+      );
+      return;
+    }
     if (consumeRes.supported && !consumeRes.data?.consumed) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(
@@ -20393,6 +20510,16 @@ async function handleOAuthToken(req, res) {
       action: "is_token_revoked",
       tokenId: payload.tokenId
     });
+    if (revokeProbe.authError || process.env.NODE_ENV === "production" && !revokeProbe.supported) {
+      res.writeHead(revokeProbe.authError ? 500 : 502, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "server_error",
+          error_description: revokeProbe.error || "OAuth revocation verification unavailable"
+        })
+      );
+      return;
+    }
     if (revokeProbe.supported && revokeProbe.data?.revoked) {
       res.writeHead(400, { "Content-Type": "application/json" });
       res.end(
@@ -20437,11 +20564,12 @@ async function handleOAuthRevoke(req, res) {
   }
   const token = params.token;
   if (token) {
+    let revStoreRes = null;
     if (token.startsWith("paidx_oat_")) {
       const resVal = verifyOAuthAccessToken(token);
       if (resVal.payload) {
         revokedTokenIds.add(resVal.payload.tokenId);
-        await callBackendOAuthStore({
+        revStoreRes = await callBackendOAuthStore({
           action: "revoke_token",
           tokenId: resVal.payload.tokenId,
           tokenType: "access",
@@ -20452,13 +20580,23 @@ async function handleOAuthRevoke(req, res) {
       const resVal = verifyOAuthRefreshToken(token);
       if (resVal.payload) {
         revokedTokenIds.add(resVal.payload.tokenId);
-        await callBackendOAuthStore({
+        revStoreRes = await callBackendOAuthStore({
           action: "revoke_token",
           tokenId: resVal.payload.tokenId,
           tokenType: "refresh",
           expiresAt: resVal.payload.expiresAt
         });
       }
+    }
+    if (revStoreRes && (revStoreRes.authError || process.env.NODE_ENV === "production" && !revStoreRes.supported)) {
+      res.writeHead(revStoreRes.authError ? 500 : 502, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          error: "server_error",
+          error_description: revStoreRes.error || "Failed to persist OAuth token revocation"
+        })
+      );
+      return;
     }
   }
   res.writeHead(200, { "Content-Type": "application/json" });

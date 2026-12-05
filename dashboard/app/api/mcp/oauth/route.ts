@@ -4,24 +4,35 @@ import { createServerSupabaseClient } from '@/lib/supabase/server';
 
 export const dynamic = 'force-dynamic';
 
-function verifyInternalMcpSecret(req: NextRequest): boolean {
-  const expected =
-    process.env.MCP_SESSION_SECRET ||
-    process.env.INTERNAL_MCP_SECRET ||
-    process.env.SUPABASE_SECRET_KEY ||
-    '';
+/**
+ * Validates the shared internal authentication secret (`MCP_SESSION_SECRET`)
+ * passed via `x-paidx-mcp-secret` using constant-time comparison.
+ * Fails closed when missing or invalid; never falls back to database credentials.
+ */
+function verifyInternalMcpSecret(
+  req: NextRequest
+): { ok: true } | { ok: false; status: number; error: string } {
+  const expected = (process.env.MCP_SESSION_SECRET || '').trim();
 
   if (!expected) {
-    return false;
+    return {
+      ok: false,
+      status: 503,
+      error: 'Internal MCP authentication not configured: MCP_SESSION_SECRET is missing.',
+    };
   }
 
-  const provided = req.headers.get('x-paidx-mcp-secret') || '';
+  const provided = (req.headers.get('x-paidx-mcp-secret') || '').trim();
   const bufA = Buffer.from(provided);
   const bufB = Buffer.from(expected);
-  if (bufA.length !== bufB.length || bufA.length === 0) {
-    return false;
+  if (bufA.length !== bufB.length || bufA.length === 0 || !timingSafeEqual(bufA, bufB)) {
+    return {
+      ok: false,
+      status: 401,
+      error: 'Unauthorized internal MCP request',
+    };
   }
-  return timingSafeEqual(bufA, bufB);
+  return { ok: true };
 }
 
 /**
@@ -32,8 +43,9 @@ function verifyInternalMcpSecret(req: NextRequest): boolean {
  *   - Token revocations (RFC 7009)
  */
 export async function POST(req: NextRequest) {
-  if (!verifyInternalMcpSecret(req)) {
-    return NextResponse.json({ error: 'Unauthorized internal MCP request' }, { status: 401 });
+  const authCheck = verifyInternalMcpSecret(req);
+  if (!authCheck.ok) {
+    return NextResponse.json({ error: authCheck.error }, { status: authCheck.status });
   }
 
   try {

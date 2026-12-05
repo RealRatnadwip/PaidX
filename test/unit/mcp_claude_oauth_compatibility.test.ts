@@ -20,6 +20,13 @@ import {
   validateAuthHeader,
   getServerOrigin,
   getWwwAuthenticateHeader,
+  normalizeBackendUrl,
+  getBackendUrl,
+  getBackendOAuthUrl,
+  callBackendOAuthStore,
+  PRODUCTION_BACKEND_URL,
+  LOCAL_BACKEND_URL,
+  PRODUCTION_PUBLIC_MCP_ORIGIN,
   sessions,
   tokenValidationCache,
   usedAuthorizationCodes,
@@ -745,5 +752,135 @@ test('PaidX MCP Claude OAuth 2.1 & Authentication Compatibility Suite', async (t
     await handleMcpRequest(payReq, payRes);
     assert.strictEqual(getPayResult().statusCode, 200);
     assert.match(getPayResult().json().result.content[0].text, /0.0.5449200@1700000000/);
+  });
+
+  // --------------------------------------------------------------------------
+  // Test 11: Two-Deployment URL Alignment & Internal OAuth Secret Enforcement
+  // --------------------------------------------------------------------------
+  await t.test('11: Resolves console.paidx.cc & agents.paidx.cc URLs safely and enforces fail-closed internal auth', async () => {
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevBackend = process.env.PAIDX_BACKEND_URL;
+    const prevSecret = process.env.MCP_SESSION_SECRET;
+    const prevPublicMcp = process.env.NEXT_PUBLIC_MCP_SERVER_URL;
+    const prevMcpPublic = process.env.MCP_PUBLIC_URL;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      // 1 & 2. Production & local backend URL defaults
+      delete process.env.PAIDX_BACKEND_URL;
+      process.env.NODE_ENV = 'production';
+      assert.strictEqual(getBackendUrl(), 'https://console.paidx.cc/api/mcp');
+      assert.strictEqual(PRODUCTION_BACKEND_URL, 'https://console.paidx.cc/api/mcp');
+      assert.strictEqual(getServerOrigin(), 'https://agents.paidx.cc');
+      assert.strictEqual(PRODUCTION_PUBLIC_MCP_ORIGIN, 'https://agents.paidx.cc');
+
+      process.env.NODE_ENV = 'development';
+      assert.strictEqual(getBackendUrl(), 'http://localhost:3000/api/mcp');
+      assert.strictEqual(LOCAL_BACKEND_URL, 'http://localhost:3000/api/mcp');
+
+      // 3 & 4. Correct OAuth persistence URL generation + trailing slash handling
+      assert.strictEqual(
+        getBackendOAuthUrl('https://console.paidx.cc/api/mcp'),
+        'https://console.paidx.cc/api/mcp/oauth'
+      );
+      assert.strictEqual(
+        getBackendOAuthUrl('https://console.paidx.cc/api/mcp///'),
+        'https://console.paidx.cc/api/mcp/oauth'
+      );
+      assert.strictEqual(
+        getBackendOAuthUrl('https://console.paidx.cc/'),
+        'https://console.paidx.cc/api/mcp/oauth'
+      );
+
+      // 5. Invalid backend URLs & agents.paidx.cc host rejected
+      assert.throws(() => normalizeBackendUrl(''), /must not be empty/);
+      assert.throws(() => normalizeBackendUrl('not-a-valid-url'), /Invalid PAIDX_BACKEND_URL/);
+      assert.throws(() => normalizeBackendUrl('ftp://console.paidx.cc/api/mcp'), /Expected https: or http:/);
+      assert.throws(() => normalizeBackendUrl('https://console.paidx.cc/other/route'), /must end with "\/api\/mcp"/);
+      assert.throws(() => getBackendOAuthUrl('https://agents.paidx.cc/api/mcp'), /not the public MCP server domain/);
+      assert.throws(() => getBackendOAuthUrl('https://agents.paidx.cc'), /not the public MCP server domain/);
+
+      // 6. Prevention of duplicate /api/mcp and /oauth segments
+      assert.strictEqual(
+        getBackendOAuthUrl('https://console.paidx.cc/api/mcp/api/mcp'),
+        'https://console.paidx.cc/api/mcp/oauth'
+      );
+      assert.strictEqual(
+        getBackendOAuthUrl('https://console.paidx.cc/api/mcp/oauth/oauth/'),
+        'https://console.paidx.cc/api/mcp/oauth'
+      );
+
+      // 8, 9, 10, 11. Mocked fetch verification across OAuth registration + internal secret checks
+      const fetchCalls: Array<{ url: string; secretHeader: string | null }> = [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        const hdrs = new Headers(init?.headers || {});
+        const secretHeader = hdrs.get('x-paidx-mcp-secret');
+        fetchCalls.push({ url, secretHeader });
+
+        if (secretHeader === 'shared-prod-secret-value-123456') {
+          return new Response(JSON.stringify({ success: true, consumed: true }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        return new Response(JSON.stringify({ error: 'Unauthorized internal MCP request' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }) as typeof fetch;
+
+      process.env.NODE_ENV = 'production';
+      process.env.PAIDX_BACKEND_URL = 'https://console.paidx.cc/api/mcp/';
+
+      // Missing secret in production must fail closed without sending network requests
+      delete process.env.MCP_SESSION_SECRET;
+      await assert.rejects(
+        async () => callBackendOAuthStore({ action: 'consume_auth_code', codeId: 'c1' }),
+        /MCP_SESSION_SECRET is required/
+      );
+      assert.strictEqual(fetchCalls.length, 0);
+
+      // Wrong secret fails closed cleanly (401 -> authError: true, HTTP 500 on /oauth/register)
+      process.env.MCP_SESSION_SECRET = 'wrong-secret-000000';
+      const { req: badRegReq, res: badRegRes, getResult: getBadRegRes } = createMockHttp({
+        method: 'POST',
+        url: '/oauth/register',
+        headers: { host: 'agents.paidx.cc', 'content-type': 'application/json' },
+        body: { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] },
+      });
+      await handleClientRegistration(badRegReq, badRegRes);
+      assert.strictEqual(getBadRegRes().statusCode, 500);
+      assert.strictEqual(fetchCalls[0].url, 'https://console.paidx.cc/api/mcp/oauth');
+      assert.strictEqual(fetchCalls[0].url.includes('agents.paidx.cc/api/mcp/oauth'), false);
+
+      // Valid secret succeeds cleanly and hits console.paidx.cc/api/mcp/oauth
+      process.env.MCP_SESSION_SECRET = 'shared-prod-secret-value-123456';
+      const { req: okRegReq, res: okRegRes, getResult: getOkRegRes } = createMockHttp({
+        method: 'POST',
+        url: '/oauth/register',
+        headers: { host: 'agents.paidx.cc', 'content-type': 'application/json' },
+        body: { client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] },
+      });
+      await handleClientRegistration(okRegReq, okRegRes);
+      assert.strictEqual(getOkRegRes().statusCode, 201);
+      assert.strictEqual(fetchCalls[1].url, 'https://console.paidx.cc/api/mcp/oauth');
+      assert.strictEqual(fetchCalls[1].secretHeader, 'shared-prod-secret-value-123456');
+      assert.strictEqual(
+        fetchCalls.some((c) => c.url.includes('agents.paidx.cc/api/mcp/oauth')),
+        false
+      );
+    } finally {
+      globalThis.fetch = prevFetch;
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevBackend !== undefined) process.env.PAIDX_BACKEND_URL = prevBackend;
+      else delete process.env.PAIDX_BACKEND_URL;
+      if (prevSecret !== undefined) process.env.MCP_SESSION_SECRET = prevSecret;
+      else delete process.env.MCP_SESSION_SECRET;
+      if (prevPublicMcp !== undefined) process.env.NEXT_PUBLIC_MCP_SERVER_URL = prevPublicMcp;
+      else delete process.env.NEXT_PUBLIC_MCP_SERVER_URL;
+      if (prevMcpPublic !== undefined) process.env.MCP_PUBLIC_URL = prevMcpPublic;
+      else delete process.env.MCP_PUBLIC_URL;
+    }
   });
 });

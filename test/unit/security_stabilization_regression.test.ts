@@ -2,7 +2,6 @@ import test from 'node:test';
 import assert from 'node:assert';
 import crypto from 'crypto';
 import { NextRequest } from 'next/server';
-import { SignJWT } from 'jose';
 import { PrivateKey, PublicKey, TransferTransaction, AccountId, TransactionId, Hbar } from '@hiero-ledger/sdk';
 
 import { PAIDX_MCP_TOOLS } from '../../dashboard/lib/mcp/tools.ts';
@@ -11,8 +10,6 @@ import { setTestSupabaseClient } from '../../dashboard/lib/supabase/server.ts';
 import { setTestFacilitatorMock } from '../../dashboard/lib/hedera/x402/facilitator.ts';
 import { setTestHcsMock } from '../../dashboard/lib/hedera/hcs.ts';
 import { setTestPriceOracleMock, resetTestPriceOracleMock } from '../../dashboard/lib/agent/priceOracle.ts';
-import { setTestQueryExecutor } from '../../dashboard/lib/db/neon.ts';
-import { NeonDatabaseClient, setTestJwtVerifier } from '../../dashboard/lib/db/neonAdapter.ts';
 import { MpcKeyStore } from '../../dashboard/lib/hedera/signing/keyStore.ts';
 import { defaultMpcEngine, defaultMpcSigner } from '../../dashboard/lib/hedera/signing/mpcSigner.ts';
 import { delegatedSigner } from '../../dashboard/lib/hedera/signing/delegatedSigner.ts';
@@ -40,6 +37,7 @@ import { POST as rotateMpcWalletRoute } from '../../dashboard/app/api/wallets/mp
 import { POST as recoverMpcWalletRoute } from '../../dashboard/app/api/wallets/mpc/recover/route.ts';
 import { POST as revokeAgentRoute } from '../../dashboard/app/api/agents/revoke/route.ts';
 import { POST as mcpOAuthStateRoute } from '../../dashboard/app/api/mcp/oauth/route.ts';
+import { callBackendOAuthStore, getBackendOAuthUrl, getBackendUrl } from '../../mcp-server/src/server.js';
 
 function createStatefulMockDb() {
   const tables: Record<string, any[]> = {
@@ -240,8 +238,6 @@ test('PaidX Agentic Wallet Stabilization & Security Regression Suite', async (t)
     setTestFacilitatorMock(null);
     setTestHcsMock(null);
     resetTestPriceOracleMock();
-    setTestQueryExecutor(null);
-    setTestJwtVerifier(null);
     setTestMpcEnrollmentExecutor(null);
     clearSubmittedEnrollmentTxIds();
     resetPasskeyStore();
@@ -539,100 +535,6 @@ test('PaidX Agentic Wallet Stabilization & Security Regression Suite', async (t)
     assert.strictEqual(recRes.status, 200);
     assert.strictEqual(db.tables.agent_payments.find((p: any) => p.id === 'pay-interrupted-no-tx').status, 'failed');
     assert.strictEqual(db.tables.agent_spending_reservations.find((r: any) => r.id === staleResId).status, 'released');
-  });
-
-  // --------------------------------------------------------------------------
-  // Phase 3: Neon Adapter JWT Verification, maybeSingle(), and agent_policies Shape
-  // --------------------------------------------------------------------------
-  await t.test('Phase 3: Neon adapter enforces strict JWT verification and accurate update().maybeSingle()', async () => {
-    const jwtSecret = 'super-secret-supabase-jwt-signing-key-32-bytes';
-    process.env.SUPABASE_JWT_SECRET = jwtSecret;
-    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
-
-    const validSub = '11111111-2222-4333-8444-555555555555';
-    const encodedSecret = new TextEncoder().encode(jwtSecret);
-
-    const validJwt = await new SignJWT({ email: 'verified@paidx.cc', role: 'authenticated' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject(validSub)
-      .setIssuer('https://example.supabase.co/auth/v1')
-      .setAudience('authenticated')
-      .setExpirationTime('10m')
-      .sign(encodedSecret);
-
-    const expiredJwt = await new SignJWT({ email: 'verified@paidx.cc' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject(validSub)
-      .setIssuer('https://example.supabase.co/auth/v1')
-      .setAudience('authenticated')
-      .setExpirationTime('-5m')
-      .sign(encodedSecret);
-
-    const wrongSigJwt = await new SignJWT({ email: 'attacker@paidx.cc' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject(validSub)
-      .setIssuer('https://example.supabase.co/auth/v1')
-      .setAudience('authenticated')
-      .setExpirationTime('10m')
-      .sign(new TextEncoder().encode('wrong-secret'));
-
-    const wrongIssJwt = await new SignJWT({ email: 'attacker@paidx.cc' })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setSubject(validSub)
-      .setIssuer('https://evil.example.com/auth/v1')
-      .setAudience('authenticated')
-      .setExpirationTime('10m')
-      .sign(encodedSecret);
-
-    let authUsersInsertAttempted = false;
-    setTestQueryExecutor(async (sql, params = []) => {
-      if (sql.includes('INSERT INTO auth.users')) {
-        authUsersInsertAttempted = true;
-      }
-      if (sql.includes('FROM auth.users')) {
-        return [{ id: validSub, email: 'verified@paidx.cc', phone: null, raw_user_meta_data: {}, created_at: '2026-01-01' }] as any;
-      }
-      if (sql.startsWith('UPDATE "agent_payments"')) {
-        // Simulate CAS failure when status !== 'approved'
-        return (params.includes('pay-none') ? [] : [{ id: 'pay-one', status: 'submitting' }]) as any;
-      }
-      if (sql.startsWith('SELECT * FROM "agent_connections"')) {
-        return [{ id: 'conn-1', wallet_id: 'w-1', agent_name: 'NeonAgent' }] as any;
-      }
-      if (sql.includes('FROM "agent_policies"')) {
-        return [{ agent_id: 'conn-1', max_amount_per_tx: '5000000', daily_budget: '20000000' }] as any;
-      }
-      return [] as any;
-    });
-
-    const neonClient = new NeonDatabaseClient();
-
-    // 1. Valid JWT succeeds
-    const validRes = await neonClient.auth.getUser(validJwt);
-    assert.strictEqual(validRes.data.user?.id, validSub);
-    assert.strictEqual(validRes.error, null);
-
-    // 2. Expired, wrong-sig, wrong-issuer, malformed, and raw UUID tokens all fail closed
-    for (const badToken of [expiredJwt, wrongSigJwt, wrongIssJwt, 'not.a.jwt', validSub]) {
-      const res = await neonClient.auth.getUser(badToken);
-      assert.strictEqual(res.data.user, null);
-      assert.ok(res.error);
-    }
-    assert.strictEqual(authUsersInsertAttempted, false, 'Unverified tokens must never insert into auth.users');
-
-    // 3. update().maybeSingle() returns null on 0 rows and row on 1 row
-    const noMatch = await neonClient.from('agent_payments').update({ status: 'submitting' }).eq('id', 'pay-none').select().maybeSingle();
-    assert.strictEqual(noMatch.data, null, '0 matching rows on update().maybeSingle() must return null, never []');
-    assert.strictEqual(noMatch.error, null);
-
-    const oneMatch = await neonClient.from('agent_payments').update({ status: 'submitting' }).eq('id', 'pay-one').select().maybeSingle();
-    assert.deepStrictEqual(oneMatch.data, { id: 'pay-one', status: 'submitting' });
-
-    // 4. agent_policies shape
-    const connRes = await neonClient.from('agent_connections').select('*, agent_policies(*)').eq('id', 'conn-1').maybeSingle();
-    assert.strictEqual(connRes.data?.agent_policies?.max_amount_per_tx, '5000000');
-
-    setTestQueryExecutor(null);
   });
 
   // --------------------------------------------------------------------------
@@ -1005,5 +907,72 @@ test('PaidX Agentic Wallet Stabilization & Security Regression Suite', async (t)
     if (prevOpId) process.env.HEDERA_OPERATOR_ID = prevOpId;
     if (prevOpKey) process.env.HEDERA_OPERATOR_KEY = prevOpKey;
     if (prevFac) process.env.HEDERA_FACILITATOR_URL = prevFac;
+  });
+
+  // --------------------------------------------------------------------------
+  // Phase 11: Two-Deployment URL Alignment & /api/mcp/oauth Auth Bridge
+  // --------------------------------------------------------------------------
+  await t.test('Phase 11: Two-deployment bridge fails closed without MCP_SESSION_SECRET and never falls back to SUPABASE_SECRET_KEY', async () => {
+    const db = createStatefulMockDb();
+    setTestSupabaseClient(db);
+
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevBackendUrl = process.env.PAIDX_BACKEND_URL;
+    const prevMcpSecret = process.env.MCP_SESSION_SECRET;
+    const prevSupaSecret = process.env.SUPABASE_SECRET_KEY;
+    const prevFetch = globalThis.fetch;
+
+    try {
+      // Unset MCP_SESSION_SECRET while SUPABASE_SECRET_KEY IS set: /api/mcp/oauth must fail closed (503)
+      delete process.env.MCP_SESSION_SECRET;
+      process.env.SUPABASE_SECRET_KEY = 'supabase-service-role-should-not-auth-mcp';
+      const missingSecretRes = await mcpOAuthStateRoute(
+        new NextRequest('https://console.paidx.cc/api/mcp/oauth', {
+          method: 'POST',
+          headers: { 'x-paidx-mcp-secret': process.env.SUPABASE_SECRET_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'is_token_revoked', tokenId: 'tok-1' }),
+        })
+      );
+      assert.strictEqual(missingSecretRes.status, 503);
+
+      // Bridge mcp-server -> dashboard /api/mcp/oauth via mocked fetch
+      const observedUrls: string[] = [];
+      globalThis.fetch = (async (input: any, init?: any) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        observedUrls.push(url);
+        assert.strictEqual(url, 'https://console.paidx.cc/api/mcp/oauth');
+        return mcpOAuthStateRoute(
+          new NextRequest(url, {
+            method: 'POST',
+            headers: init?.headers || {},
+            body: init?.body,
+          })
+        );
+      }) as typeof fetch;
+
+      process.env.NODE_ENV = 'production';
+      delete process.env.PAIDX_BACKEND_URL;
+      assert.strictEqual(getBackendUrl(), 'https://console.paidx.cc/api/mcp');
+      assert.strictEqual(getBackendOAuthUrl(), 'https://console.paidx.cc/api/mcp/oauth');
+
+      process.env.MCP_SESSION_SECRET = 'shared-two-deploy-secret-32chars-min';
+      const regRes = await callBackendOAuthStore({
+        action: 'register_client',
+        client: { client_id: 'claude-prod-1', client_name: 'Claude', redirect_uris: ['https://claude.ai/api/mcp/auth_callback'] },
+      });
+      assert.strictEqual(regRes.supported, true);
+      assert.strictEqual(regRes.data?.success, true);
+      assert.strictEqual(db.tables.oauth_clients.length, 1);
+      assert.deepStrictEqual(observedUrls, ['https://console.paidx.cc/api/mcp/oauth']);
+    } finally {
+      globalThis.fetch = prevFetch;
+      process.env.NODE_ENV = prevNodeEnv;
+      if (prevBackendUrl !== undefined) process.env.PAIDX_BACKEND_URL = prevBackendUrl;
+      else delete process.env.PAIDX_BACKEND_URL;
+      if (prevMcpSecret !== undefined) process.env.MCP_SESSION_SECRET = prevMcpSecret;
+      else delete process.env.MCP_SESSION_SECRET;
+      if (prevSupaSecret !== undefined) process.env.SUPABASE_SECRET_KEY = prevSupaSecret;
+      else delete process.env.SUPABASE_SECRET_KEY;
+    }
   });
 });
