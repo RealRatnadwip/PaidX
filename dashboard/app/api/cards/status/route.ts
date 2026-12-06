@@ -42,6 +42,13 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Card not found or access denied' }, { status: 404 });
     }
 
+    if (existing.status === 'revoked' && status !== 'revoked') {
+      return NextResponse.json(
+        { error: 'Revoked cards are terminal and cannot be reactivated or frozen.' },
+        { status: 409 }
+      );
+    }
+
     const { data: updated, error: updateError } = await supabase
       .from('cards')
       .update({

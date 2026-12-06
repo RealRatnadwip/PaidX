@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import Link from 'next/link';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
@@ -29,6 +29,7 @@ import {
   ExternalLink,
   Sparkles,
   Wifi,
+  ArrowRight,
 } from 'lucide-react';
 
 interface CardRow {
@@ -49,6 +50,221 @@ interface PermissionRow {
   status: 'active' | 'revoked' | 'expired';
 }
 
+const HOLD_TO_DELETE_MS = 6000;
+const FREEZE_COUNTDOWN_SECONDS = 6;
+
+/**
+ * Destructive-action guard: the user must press the red knob, drag it to the far
+ * right edge of the track, and keep holding it there for 6 seconds. Releasing or
+ * dragging back resets the gesture, so an accidental tap can never delete a card.
+ */
+function SwipeHoldDelete({ busy, onConfirm }: { busy: boolean; onConfirm: () => void }) {
+  const trackRef = useRef<HTMLDivElement | null>(null);
+  const [pct, setPct] = useState(0);
+  const [heldMs, setHeldMs] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const elapsedRef = useRef(0);
+  const doneRef = useRef(false);
+  const lastTsRef = useRef<number | null>(null);
+  const timerRef = useRef<number | null>(null);
+  const onConfirmRef = useRef(onConfirm);
+
+  useEffect(() => {
+    onConfirmRef.current = onConfirm;
+  }, [onConfirm]);
+
+  const armed = pct >= 0.88;
+  const remaining = Math.max(0, Math.ceil((HOLD_TO_DELETE_MS - heldMs) / 1000));
+
+  const updateFromPointer = (clientX: number) => {
+    const el = trackRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const next = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    if (next < 0.88 && elapsedRef.current > 0) {
+      elapsedRef.current = 0;
+      setHeldMs(0);
+    }
+    setPct(next);
+  };
+
+  const reset = () => {
+    if (doneRef.current) return;
+    setDragging(false);
+    setPct(0);
+    setHeldMs(0);
+    elapsedRef.current = 0;
+    lastTsRef.current = null;
+  };
+
+  // Re-arm after a failed delete so the owner can retry the gesture.
+  useEffect(() => {
+    if (!busy) {
+      doneRef.current = false;
+      elapsedRef.current = 0;
+      setHeldMs(0);
+      setPct(0);
+    }
+  }, [busy]);
+
+  useEffect(() => {
+    if (!dragging || !armed || busy || doneRef.current) {
+      lastTsRef.current = null;
+      return;
+    }
+
+    lastTsRef.current = performance.now();
+    // Interval instead of requestAnimationFrame: rAF is paused for background tabs,
+    // which would freeze the 6s hold half-way and leave the knob stuck.
+    timerRef.current = window.setInterval(() => {
+      const now = performance.now();
+      const last = lastTsRef.current ?? now;
+      lastTsRef.current = now;
+      elapsedRef.current = Math.min(HOLD_TO_DELETE_MS, elapsedRef.current + (now - last));
+      setHeldMs(elapsedRef.current);
+
+      if (elapsedRef.current >= HOLD_TO_DELETE_MS) {
+        doneRef.current = true;
+        setDragging(false);
+        if (timerRef.current !== null) window.clearInterval(timerRef.current);
+        onConfirmRef.current();
+      }
+    }, 100);
+
+    return () => {
+      if (timerRef.current !== null) window.clearInterval(timerRef.current);
+    };
+  }, [dragging, armed, busy]);
+
+  return (
+    <div className="space-y-2.5 font-archivo">
+      <div
+        ref={trackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label="Hold and swipe right to permanently delete this card"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(pct * 100)}
+        onPointerDown={(e) => {
+          if (busy || doneRef.current) return;
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch {
+            // Synthetic or strict touch events may not support pointer capture
+          }
+          setDragging(true);
+          updateFromPointer(e.clientX);
+        }}
+        onPointerMove={(e) => {
+          if (!dragging) return;
+          updateFromPointer(e.clientX);
+        }}
+        onPointerUp={reset}
+        onPointerCancel={reset}
+        onLostPointerCapture={reset}
+        className="relative h-16 w-full select-none touch-none rounded-2xl overflow-hidden bg-[#FEF2F2] dark:bg-red-950/40 border border-red-200 dark:border-red-900/60"
+      >
+        <div
+          className="absolute inset-y-0 left-0 bg-[#EF4444]/15"
+          style={{ width: `${pct * 100}%` }}
+        />
+        <div
+          className="absolute inset-y-0 left-0 bg-[#EF4444]"
+          style={{
+            width: `${(heldMs / HOLD_TO_DELETE_MS) * 100}%`,
+            opacity: armed ? 1 : 0,
+            transition: 'opacity 150ms linear',
+          }}
+        />
+        <span className="absolute inset-0 flex items-center justify-center px-16 text-center text-[11px] sm:text-xs font-semibold text-[#B91C1C] dark:text-red-100 pointer-events-none">
+          {busy
+            ? 'Deleting card…'
+            : armed
+              ? `Keep holding… ${remaining}s`
+              : 'Hold the knob & swipe right'}
+        </span>
+        <div
+          className="absolute top-2 h-12 w-12 rounded-xl bg-[#EF4444] text-white flex items-center justify-center shadow-md"
+          style={{ left: `calc(${pct} * (100% - 3.5rem) + 0.25rem)` }}
+        >
+          <ArrowRight className="w-5 h-5" />
+        </div>
+      </div>
+      <p className="text-[11px] text-[#64748B] dark:text-[#94A3B8] leading-relaxed">
+        Drag the red knob to the far right and keep holding for 6 seconds. Letting go at any point cancels the deletion.
+      </p>
+    </div>
+  );
+}
+
+/**
+ * Yes/No confirmation that stays locked for a short countdown, so the user has to
+ * read the consequence before the destructive choice becomes clickable.
+ */
+function TimedConfirm({
+  seconds,
+  busy,
+  confirmLabel,
+  cancelLabel = 'No, cancel',
+  onConfirm,
+  onCancel,
+  children,
+}: {
+  seconds: number;
+  busy: boolean;
+  confirmLabel: string;
+  cancelLabel?: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+  children: React.ReactNode;
+}) {
+  const [left, setLeft] = useState(seconds);
+
+  useEffect(() => {
+    setLeft(seconds);
+    const id = window.setInterval(() => {
+      setLeft((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [seconds]);
+
+  return (
+    <div className="space-y-5 font-archivo">
+      {children}
+
+      <div className="flex items-center justify-center gap-2.5 text-xs text-[#64748B] dark:text-[#94A3B8]">
+        <span
+          className={`inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 text-sm font-semibold ${left > 0
+            ? 'border-[#E2E8F0] dark:border-white/20 text-[#111111] dark:text-white'
+            : 'border-[#10B981] text-[#059669] dark:text-[#10B981]'
+            }`}
+        >
+          {left}
+        </span>
+        <span>{left > 0 ? `Please wait ${left}s before confirming` : 'Ready to confirm'}</span>
+      </div>
+
+      <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2.5 pt-2 border-t border-[#E2E8F0] dark:border-white/10">
+        <Button type="button" variant="outline" size="md" onClick={onCancel} disabled={busy}>
+          {cancelLabel}
+        </Button>
+        <Button
+          type="button"
+          variant="danger"
+          size="md"
+          onClick={onConfirm}
+          disabled={left > 0 || busy}
+          isLoading={busy}
+        >
+          {confirmLabel}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export default function CardsAndLimitsPage() {
   const [session, setSession] = useState<UserSession | null>(null);
   const [cards, setCards] = useState<CardRow[]>([]);
@@ -62,6 +278,9 @@ export default function CardsAndLimitsPage() {
   // Modals
   const [showClaimModal, setShowClaimModal] = useState(false);
   const [showRevokeModal, setShowRevokeModal] = useState(false);
+  const [cardToDelete, setCardToDelete] = useState<CardRow | null>(null);
+  const [cardToFreeze, setCardToFreeze] = useState<CardRow | null>(null);
+  const [isDeletingCard, setIsDeletingCard] = useState(false);
 
   // Link card input
   const [rawNfcUid, setRawNfcUid] = useState('');
@@ -231,14 +450,33 @@ export default function CardsAndLimitsPage() {
       const { data: authSession } = await supabase.auth.getSession();
       const token = authSession.session?.access_token;
 
-      // If registered on-chain, update on-chain status via MetaMask first
-      if (card.registration_tx_hash && typeof window !== 'undefined' && window.ethereum) {
+      // If registered on-chain, require MetaMask and sync CardRegistry first
+      if (card.registration_tx_hash) {
+        if (typeof window === 'undefined' || !window.ethereum) {
+          throw new Error('MetaMask is required to freeze or unfreeze this on-chain card.');
+        }
         const userAddress = (session?.smartAccountAddress || session?.eoaAddress) as Address;
-        if (userAddress) {
-          const walletClient = await getBrowserWalletClient(userAddress);
-          const publicClient = getBrowserPublicClient();
-          const registryAddress = getCardRegistryAddress() as Address;
+        if (!userAddress) {
+          throw new Error('No wallet address linked to current account.');
+        }
 
+        const walletClient = await getBrowserWalletClient(userAddress);
+        const publicClient = getBrowserPublicClient();
+        const registryAddress = getCardRegistryAddress() as Address;
+
+        const onChainRecord = (await publicClient.readContract({
+          address: registryAddress,
+          abi: CARD_REGISTRY_ABI,
+          functionName: 'cards',
+          args: [card.uid_hash as `0x${string}`],
+        })) as [Address, number, bigint, bigint];
+
+        const currentOnChainStatus = Number(onChainRecord?.[1] ?? 0);
+        if (currentOnChainStatus === 3) {
+          throw new Error('This card is already permanently revoked on-chain.');
+        }
+
+        if (currentOnChainStatus !== targetStatusNum) {
           const txHash = await walletClient.writeContract({
             account: userAddress,
             address: registryAddress,
@@ -279,6 +517,84 @@ export default function CardsAndLimitsPage() {
       setActionError(msg);
     } finally {
       setUpdatingCardId(null);
+    }
+  };
+
+  // Permanently delete a card: revoke on-chain (terminal), then delete the DB record
+  const handleDeleteCard = async (card: CardRow) => {
+    setActionError(null);
+    setIsDeletingCard(true);
+
+    try {
+      const { data: authSession } = await supabase.auth.getSession();
+      const token = authSession.session?.access_token;
+
+      // 1. Revoke on-chain first — a revoked card can never be re-activated
+      if (card.registration_tx_hash) {
+        if (typeof window === 'undefined' || !window.ethereum) {
+          throw new Error('MetaMask is required to revoke this card on-chain before it can be deleted.');
+        }
+
+        const userAddress = (session?.smartAccountAddress || session?.eoaAddress) as Address;
+        if (!userAddress) {
+          throw new Error('No wallet address linked to current account.');
+        }
+
+        const walletClient = await getBrowserWalletClient(userAddress);
+        const publicClient = getBrowserPublicClient();
+        const registryAddress = getCardRegistryAddress() as Address;
+
+        const onChainRecord = (await publicClient.readContract({
+          address: registryAddress,
+          abi: CARD_REGISTRY_ABI,
+          functionName: 'cards',
+          args: [card.uid_hash as `0x${string}`],
+        })) as [Address, number, bigint, bigint];
+
+        // CardStatus.Revoked = 3 (terminal); skip the write if already revoked
+        if (Number(onChainRecord?.[1] ?? 0) !== 3) {
+          const txHash = await walletClient.writeContract({
+            account: userAddress,
+            address: registryAddress,
+            abi: CARD_REGISTRY_ABI,
+            functionName: 'setCardStatus',
+            args: [card.uid_hash as `0x${string}`, 3],
+          });
+
+          const receipt = await publicClient.waitForTransactionReceipt({
+            hash: txHash,
+            confirmations: 1,
+            timeout: 90_000,
+          });
+
+          if (receipt.status !== 'success') {
+            throw new Error('On-chain revocation reverted. The card was not deleted.');
+          }
+        }
+      }
+
+      // 2. Remove the card record from the database
+      const res = await fetch('/api/cards/delete', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
+        body: JSON.stringify({ cardId: card.id }),
+      });
+
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete card');
+      }
+
+      setCardToDelete(null);
+      await loadData();
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Error deleting card';
+      setActionError(msg);
+    } finally {
+      setIsDeletingCard(false);
     }
   };
 
@@ -489,9 +805,9 @@ export default function CardsAndLimitsPage() {
                     <Button
                       variant="outline"
                       size="sm"
-                      disabled={updatingCardId !== null}
+                      disabled={updatingCardId !== null || isDeletingCard}
                       isLoading={updatingCardId === card.id}
-                      onClick={() => handleToggleFreeze(card)}
+                      onClick={() => setCardToFreeze(card)}
                       className="text-xs font-archivo"
                     >
                       {isActive ? (
@@ -505,6 +821,17 @@ export default function CardsAndLimitsPage() {
                           <span>Unfreeze Card</span>
                         </>
                       )}
+                    </Button>
+
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      disabled={updatingCardId !== null || isDeletingCard}
+                      onClick={() => setCardToDelete(card)}
+                      className="text-xs font-archivo ml-auto"
+                    >
+                      <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                      <span>Delete Card</span>
                     </Button>
                   </div>
                 </div>
@@ -654,6 +981,82 @@ export default function CardsAndLimitsPage() {
             </Button>
           </div>
         </form>
+      </Modal>
+
+      {/* Freeze Confirmation Modal (Yes/No + 6s countdown) */}
+      <Modal
+        isOpen={cardToFreeze !== null}
+        onClose={() => setCardToFreeze(null)}
+        title={cardToFreeze?.status === 'active' ? 'Freeze this card?' : 'Unfreeze this card?'}
+      >
+        {cardToFreeze && (
+          <TimedConfirm
+            seconds={FREEZE_COUNTDOWN_SECONDS}
+            busy={updatingCardId === cardToFreeze.id}
+            confirmLabel={cardToFreeze.status === 'active' ? 'Yes, freeze card' : 'Yes, unfreeze card'}
+            cancelLabel={cardToFreeze.status === 'active' ? 'No, keep it active' : 'No, keep it frozen'}
+            onCancel={() => setCardToFreeze(null)}
+            onConfirm={() => {
+              const target = cardToFreeze;
+              setCardToFreeze(null);
+              if (target) void handleToggleFreeze(target);
+            }}
+          >
+            <div className="p-4 rounded-xl bg-[#FFFBEB] dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 text-xs sm:text-sm text-amber-800 dark:text-amber-200 leading-relaxed">
+              {cardToFreeze.status === 'active'
+                ? 'Every tap with this card will be declined immediately. You can unfreeze it again from this screen at any time — no new card needed.'
+                : 'This card will accept taps again as soon as the on-chain status update confirms. Freeze it again from this screen whenever you want.'}
+            </div>
+            <p className="text-xs text-[#64748B] dark:text-[#94A3B8]">
+              Card hash:{' '}
+              <span className="font-mono text-[#111111] dark:text-white">
+                {truncateAddress(cardToFreeze.uid_hash)}
+              </span>
+            </p>
+          </TimedConfirm>
+        )}
+      </Modal>
+
+      {/* Delete Card Modal (hold + swipe + 6s timer) */}
+      <Modal
+        isOpen={cardToDelete !== null}
+        onClose={() => {
+          if (!isDeletingCard) setCardToDelete(null);
+        }}
+        title="Delete this card permanently?"
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-5 font-archivo">
+          <div className="p-4 rounded-xl bg-[#FEF2F2] dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 text-xs sm:text-sm text-[#B91C1C] dark:text-red-200 leading-relaxed">
+            The card is revoked on-chain and its record is removed from the database. A revoked card can never be re-activated or linked again — this cannot be undone.
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#64748B] dark:text-[#94A3B8]">
+            <span>Card being deleted:</span>
+            <span className="font-mono text-[#111111] dark:text-white">
+              {cardToDelete ? truncateAddress(cardToDelete.uid_hash) : ''}
+            </span>
+          </div>
+
+          <SwipeHoldDelete
+            busy={isDeletingCard}
+            onConfirm={() => {
+              if (cardToDelete) void handleDeleteCard(cardToDelete);
+            }}
+          />
+
+          <div className="flex justify-end pt-2 border-t border-[#E2E8F0] dark:border-white/10">
+            <Button
+              type="button"
+              variant="outline"
+              size="md"
+              onClick={() => setCardToDelete(null)}
+              disabled={isDeletingCard}
+            >
+              Cancel
+            </Button>
+          </div>
+        </div>
       </Modal>
 
       {/* Revoke Permission Modal */}
