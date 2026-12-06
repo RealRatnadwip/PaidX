@@ -46,47 +46,76 @@ export interface PasskeyAssertionInput {
 const memoryChallengeStore = new Map<string, PasskeyChallengeRecord>();
 const memoryCredentialStore = new Map<string, PasskeyCredential>();
 
+function normalizeOrigin(rawUrl?: string | null): string | null {
+  if (!rawUrl) return null;
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
 export function getPasskeyRpId(): string {
-  if (process.env.WEBAUTHN_RP_ID) {
-    return process.env.WEBAUTHN_RP_ID.trim();
+  const configuredRpId = process.env.WEBAUTHN_RP_ID?.trim();
+  if (configuredRpId) {
+    return configuredRpId;
   }
   if (process.env.NEXT_PUBLIC_APP_URL) {
     try {
-      const u = new URL(process.env.NEXT_PUBLIC_APP_URL);
-      return u.hostname;
+      const u = new URL(process.env.NEXT_PUBLIC_APP_URL.trim());
+      if (u.hostname) return u.hostname;
     } catch {}
   }
-  return process.env.NODE_ENV === 'production' ? 'paidx.cc' : 'localhost';
+  return process.env.NODE_ENV === 'production' ? 'console.paidx.cc' : 'localhost';
 }
 
 export function getPasskeyAllowedOrigins(): string[] {
   const origins = new Set<string>();
-  if (process.env.NEXT_PUBLIC_APP_URL) {
-    origins.add(process.env.NEXT_PUBLIC_APP_URL.replace(/\/$/, ''));
-  }
-  if (process.env.NEXT_PUBLIC_SITE_URL) {
-    origins.add(process.env.NEXT_PUBLIC_SITE_URL.replace(/\/$/, ''));
-  }
+  const addOrigin = (candidate?: string | null) => {
+    const normalized = normalizeOrigin(candidate);
+    if (normalized) origins.add(normalized);
+  };
+
   if (process.env.WEBAUTHN_ALLOWED_ORIGINS) {
-    for (const o of process.env.WEBAUTHN_ALLOWED_ORIGINS.split(',')) {
-      if (o.trim()) origins.add(o.trim().replace(/\/$/, ''));
+    for (const entry of process.env.WEBAUTHN_ALLOWED_ORIGINS.split(',')) {
+      addOrigin(entry);
     }
   }
-  if (process.env.NODE_ENV !== 'production') {
-    origins.add('http://localhost:3000');
-    origins.add('http://127.0.0.1:3000');
+
+  addOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  addOrigin(process.env.NEXT_PUBLIC_SITE_URL);
+
+  if (process.env.NODE_ENV === 'production') {
+    addOrigin('https://console.paidx.cc');
+    addOrigin('https://paidx.cc');
   } else {
-    origins.add('https://paidx.cc');
-    origins.add('https://console.paidx.cc');
+    addOrigin('http://localhost:3000');
+    addOrigin('http://127.0.0.1:3000');
   }
+
   return Array.from(origins);
 }
 
 export function getPasskeyExpectedOrigin(): string {
-  return (
-    process.env.NEXT_PUBLIC_APP_URL?.replace(/\/$/, '') ||
-    (process.env.NODE_ENV === 'production' ? 'https://paidx.cc' : 'http://localhost:3000')
-  );
+  if (process.env.WEBAUTHN_ALLOWED_ORIGINS) {
+    for (const entry of process.env.WEBAUTHN_ALLOWED_ORIGINS.split(',')) {
+      const normalized = normalizeOrigin(entry);
+      if (normalized) return normalized;
+    }
+  }
+
+  const appOrigin = normalizeOrigin(process.env.NEXT_PUBLIC_APP_URL);
+  if (appOrigin) return appOrigin;
+
+  return process.env.NODE_ENV === 'production'
+    ? 'https://console.paidx.cc'
+    : 'http://localhost:3000';
 }
 
 // -----------------------------------------------------------------------------
