@@ -71,6 +71,7 @@ export async function POST(req: NextRequest) {
       .select('id, address')
       .eq('user_id', user.id)
       .eq('address', walletLower)
+      .limit(1)
       .maybeSingle();
 
     if (!ownedWallet) {

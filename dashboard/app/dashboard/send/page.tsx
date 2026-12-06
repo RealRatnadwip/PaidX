@@ -2,7 +2,7 @@
 
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { formatUnits, type Address, type Hex } from 'viem';
+import { formatUnits, isAddress, type Address, type Hex } from 'viem';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
@@ -103,7 +103,7 @@ interface PrepareResponse {
 
 interface SettleResponse {
   success: boolean;
-  status: 'confirmed' | 'submitted' | 'failed' | 'expired';
+  status: 'confirmed' | 'submitted' | 'uncertain' | 'failed' | 'expired';
   txHash?: string | null;
   explorerUrl?: string | null;
   blockNumber?: number | null;
@@ -243,10 +243,31 @@ export default function SendP2pPage() {
       const s = await getRealUserSession();
       if (!active) return;
       setSession(s);
-      const addr = (s?.eoaAddress || s?.smartAccountAddress) as Address | undefined;
-      if (addr) {
-        setSenderAddress(addr);
-        loadBalances(addr);
+
+      let resolvedSender: Address | undefined =
+        ((s?.eoaAddress || s?.smartAccountAddress) as Address | undefined);
+
+      // Prefer the linked primary Sepolia wallet (even when user also has a Hedera wallet)
+      try {
+        const ensRes = await p2pApiFetch<{
+          wallets?: Array<{ address: string; is_primary: boolean; chain_id: number }>;
+        }>('/api/p2p/ens/link');
+        if (!active) return;
+        const sepoliaWallets = (ensRes.wallets ?? []).filter(
+          (w) => Number(w.chain_id) === CHAIN_ID && isAddress(w.address)
+        );
+        const primarySepolia =
+          sepoliaWallets.find((w) => w.is_primary)?.address ?? sepoliaWallets[0]?.address;
+        if (primarySepolia) {
+          resolvedSender = primarySepolia as Address;
+        }
+      } catch {
+        // Fallback to session address below
+      }
+
+      if (resolvedSender && isAddress(resolvedSender)) {
+        setSenderAddress(resolvedSender);
+        loadBalances(resolvedSender);
       }
       await loadPayeesAndLimits();
 
@@ -366,27 +387,55 @@ export default function SendP2pPage() {
     }, 2200);
   };
 
+  const cancelPreparedTransfer = useCallback(
+    async (target: PrepareResponse | null) => {
+      if (!target) return;
+      const st = target.transfer.status;
+      if (st !== 'awaiting_signature' && st !== 'reserved') return;
+      try {
+        await p2pApiFetch(`/api/p2p/transfers/${target.transfer.id}`, {
+          method: 'DELETE',
+        });
+        await loadPayeesAndLimits();
+      } catch {
+        // Non-blocking: reconcile will clean up if cancel fails
+      }
+    },
+    [loadPayeesAndLimits]
+  );
+
   const handleConfirmAndSend = async () => {
-    if (!resolvedRecipient || !senderAddress) return;
+    if (!resolvedRecipient) return;
+    if (!senderAddress) {
+      setExecutionError('Please link your Ethereum Sepolia MetaMask wallet in Onboarding before sending.');
+      return;
+    }
     setIsExecuting(true);
     setExecutionError(null);
 
+    let activePrepared = prepared;
     try {
       setExecutionStage('Verifying ENS & reserving P2P allowance...');
-      let activePrepared = prepared;
 
       const parsedAmount = validateAndParseUsdcAmount(amountInput);
       if (!parsedAmount.ok) {
         throw new Error(parsedAmount.error);
       }
 
-      if (
+      const needsReprepare =
         !activePrepared ||
         activePrepared.transfer.mode !== mode ||
         activePrepared.transfer.amount !== parsedAmount.atomic.toString() ||
         activePrepared.transfer.recipient_address.toLowerCase() !==
-          resolvedRecipient.address.toLowerCase()
-      ) {
+          resolvedRecipient.address.toLowerCase();
+
+      if (needsReprepare) {
+        if (activePrepared) {
+          await cancelPreparedTransfer(activePrepared);
+          activePrepared = null;
+          setPrepared(null);
+        }
+
         const idempotencyKey =
           typeof crypto !== 'undefined' && crypto.randomUUID
             ? `p2p_${crypto.randomUUID()}`
@@ -407,15 +456,29 @@ export default function SendP2pPage() {
         setPrepared(activePrepared);
       }
 
+      if (!activePrepared) {
+        throw new Error('Failed to prepare transfer parameters.');
+      }
+
       setExecutionStage('Connecting MetaMask on Ethereum Sepolia...');
       const walletClient = await getBrowserWalletClient(senderAddress);
-      const walletAddresses = await walletClient.getAddresses();
+      let walletAddresses: Address[] = [];
+      try {
+        walletAddresses = await walletClient.requestAddresses();
+      } catch {
+        walletAddresses = await walletClient.getAddresses();
+      }
       const activeWallet = walletAddresses[0];
       if (!activeWallet || activeWallet.toLowerCase() !== senderAddress.toLowerCase()) {
         throw new Error(
           `Switch MetaMask account to ${truncateAddress(senderAddress)} before signing.`
         );
       }
+
+      const settleIdempKey =
+        typeof crypto !== 'undefined' && crypto.randomUUID
+          ? `p2p_settle_${crypto.randomUUID()}`
+          : `p2p_settle_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
       if (mode === 'eip3009_relayed') {
         if (!activePrepared.typedData) {
@@ -442,6 +505,7 @@ export default function SendP2pPage() {
         setExecutionStage('Relaying to Ethereum Sepolia...');
         const settleRes = await p2pApiFetch<SettleResponse>('/api/p2p/transfers', {
           method: 'POST',
+          headers: { 'Idempotency-Key': settleIdempKey },
           body: JSON.stringify({
             transferId: activePrepared.transfer.id,
             signature,
@@ -450,7 +514,7 @@ export default function SendP2pPage() {
 
         setResultData(settleRes.transfer);
         setStep('result');
-        if (settleRes.status === 'submitted') {
+        if (settleRes.status === 'submitted' || settleRes.status === 'uncertain') {
           startStatusPolling(activePrepared.transfer.id);
         } else {
           loadBalances(senderAddress);
@@ -477,6 +541,7 @@ export default function SendP2pPage() {
         setExecutionStage('Verifying transaction receipt on Sepolia...');
         const settleRes = await p2pApiFetch<SettleResponse>('/api/p2p/transfers', {
           method: 'POST',
+          headers: { 'Idempotency-Key': settleIdempKey },
           body: JSON.stringify({
             transferId: activePrepared.transfer.id,
             txHash,
@@ -485,7 +550,7 @@ export default function SendP2pPage() {
 
         setResultData(settleRes.transfer);
         setStep('result');
-        if (settleRes.status === 'submitted') {
+        if (settleRes.status === 'submitted' || settleRes.status === 'uncertain') {
           startStatusPolling(activePrepared.transfer.id);
         } else {
           loadBalances(senderAddress);
@@ -494,14 +559,21 @@ export default function SendP2pPage() {
       }
     } catch (err) {
       if (err instanceof P2pApiError && err.code === 'ENS_CHANGED' && err.data?.updatedRecipient) {
+        await cancelPreparedTransfer(activePrepared);
         setResolvedRecipient(err.data.updatedRecipient as ResolvedRecipient);
         setPrepared(null);
         setStep('amount');
         setResolveError(err.message);
       } else {
         const msg = err instanceof Error ? err.message : 'Transfer failed.';
+        const wasRejectedInWallet =
+          msg.includes('User rejected') || msg.includes('denied transaction') || msg.includes('4001');
+        if (wasRejectedInWallet && activePrepared) {
+          await cancelPreparedTransfer(activePrepared);
+          setPrepared(null);
+        }
         setExecutionError(
-          msg.includes('User rejected') || msg.includes('denied transaction')
+          wasRejectedInWallet
             ? 'Wallet signature was cancelled in MetaMask. No funds were moved.'
             : msg
         );
@@ -514,6 +586,9 @@ export default function SendP2pPage() {
 
   const resetForNewSend = () => {
     stopPolling();
+    if (!resultData && prepared) {
+      void cancelPreparedTransfer(prepared);
+    }
     setStep('lookup');
     setRecipientInput('');
     setResolvedRecipient(null);
@@ -973,7 +1048,13 @@ export default function SendP2pPage() {
             <button
               type="button"
               disabled={isExecuting}
-              onClick={() => setStep('amount')}
+              onClick={() => {
+                if (prepared) {
+                  void cancelPreparedTransfer(prepared);
+                  setPrepared(null);
+                }
+                setStep('amount');
+              }}
               className="inline-flex items-center gap-1.5 text-xs font-archivo font-medium text-[#64748B] hover:text-[#111111] dark:text-[#94A3B8]"
             >
               <ArrowLeft className="w-3.5 h-3.5" />
@@ -1083,7 +1164,9 @@ export default function SendP2pPage() {
                   ? 'Transfer Failed'
                   : resultData.status === 'expired'
                     ? 'Authorization Expired'
-                    : 'Broadcast Submitted — Confirming on Sepolia...'}
+                    : resultData.status === 'uncertain'
+                      ? 'Checking Sepolia Confirmation...'
+                      : 'Broadcast Submitted — Confirming on Sepolia...'}
             </h2>
             <p className="text-sm font-archivo text-[#64748B] dark:text-[#94A3B8]">
               ${formatUsdcDisplay(resultData.amount)} USDC to{' '}

@@ -194,6 +194,7 @@ export async function POST(req: NextRequest) {
       .eq('user_id', user.id)
       .eq('chain_id', CHAIN_ID)
       .eq('is_primary', true)
+      .limit(1)
       .maybeSingle();
 
     if (!primaryWallet || primaryWallet.address.toLowerCase() !== senderLower) {
@@ -288,7 +289,9 @@ export async function POST(req: NextRequest) {
     const { data: recipientWallet } = await supabase
       .from('wallets')
       .select('user_id')
+      .eq('chain_id', CHAIN_ID)
       .eq('address', resolved.address.toLowerCase())
+      .limit(1)
       .maybeSingle();
 
     let nonce: `0x${string}` | null = null;

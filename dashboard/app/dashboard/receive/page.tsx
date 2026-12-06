@@ -10,6 +10,7 @@ import { Badge } from '@/components/ui/Badge';
 import { QrCodeDisplay } from '@/components/ui/QrCodeDisplay';
 import { getRealUserSession, type UserSession } from '@/lib/auth';
 import { CHAIN_ID, PAYMENT_TOKEN_ADDRESS, getExplorerAddressUrl, truncateAddress } from '@/lib/base';
+import { isAddress } from 'viem';
 import { validateAndParseUsdcAmount } from '@/lib/amount';
 import { buildP2pEip681Uri } from '@/lib/p2p/qr';
 import { p2pApiFetch } from '@/lib/p2p/clientApi';
@@ -48,14 +49,17 @@ export default function ReceiveP2pPage() {
       const res = await p2pApiFetch<{
         ensName: string | null;
         ensVerifiedAt: string | null;
-        wallets: Array<{ address: string; is_primary: boolean }>;
+        wallets: Array<{ address: string; is_primary: boolean; chain_id?: number }>;
       }>('/api/p2p/ens/link');
       setLinkedEns(res.ensName);
       if (res.ensName) setEnsInput(res.ensName);
+      const sepoliaWallets = (res.wallets ?? []).filter(
+        (w) => (w.chain_id === undefined || Number(w.chain_id) === CHAIN_ID) && isAddress(w.address)
+      );
       const dbPrimary =
-        res.wallets?.find((w) => w.is_primary)?.address ?? res.wallets?.[0]?.address ?? null;
+        sepoliaWallets.find((w) => w.is_primary)?.address ?? sepoliaWallets[0]?.address ?? null;
       if (dbPrimary) {
-        setWalletAddress((prev) => prev || dbPrimary);
+        setWalletAddress(dbPrimary);
       }
     } catch {
       // Ignored if still authenticating
