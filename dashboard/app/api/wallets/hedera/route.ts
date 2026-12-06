@@ -14,6 +14,7 @@ import { PrivateKey, PublicKey } from '@hiero-ledger/sdk';
 import type { Database } from '@/lib/supabase/types';
 import { memoryChallengeRegistry } from '@/lib/hedera/challenges';
 import { HEDERA_TESTNET_CHAIN_ID, HEDERA_MAINNET_CHAIN_ID } from '@/lib/hedera/chain';
+import { saveWalletByChainAndAddress } from '@/lib/server/wallets';
 
 export const dynamic = 'force-dynamic';
 
@@ -498,37 +499,34 @@ export async function POST(req: NextRequest) {
         .eq('user_id', user.id)
         .eq('kind', 'hedera');
 
-      // 7. Upsert the Hedera wallet record strictly bound to user.id
-      const { data: walletRecord, error: upsertError } = await supabase
-        .from('wallets')
-        .upsert(
-          {
-            user_id: user.id,
-            address: resolvedAccountId.toLowerCase(),
-            chain_id: cleanChainId,
-            kind: 'hedera',
-            is_primary: true,
-            smart_account_upgraded: false,
-            network: cleanNetwork,
-            public_key: mirrorAccount.key?.key || null,
+      // 7. Save or update the Hedera wallet record strictly bound to user.id
+      const { wallet: walletRecord, error: upsertError } = await saveWalletByChainAndAddress(
+        supabase,
+        {
+          user_id: user.id,
+          address: resolvedAccountId.toLowerCase(),
+          chain_id: cleanChainId,
+          kind: 'hedera',
+          is_primary: true,
+          smart_account_upgraded: false,
+          network: cleanNetwork,
+          public_key: mirrorAccount.key?.key || null,
+          evm_address: cleanEvmAddress,
+          verified: true,
+          verification_metadata: {
+            signer_type: 'metamask_evm',
+            verification_method: 'metamask_evm_signature',
             evm_address: cleanEvmAddress,
-            verified: true,
-            verification_metadata: {
-              signer_type: 'metamask_evm',
-              verification_method: 'metamask_evm_signature',
-              evm_address: cleanEvmAddress,
-              chain_id: cleanChainId,
-              action: action || 'link-metamask-hedera',
-              nonce: nonce || null,
-              verified_at: new Date().toISOString(),
-              key_type: mirrorAccount.key?._type,
-              mirror_account: mirrorAccount.account,
-            },
+            chain_id: cleanChainId,
+            action: action || 'link-metamask-hedera',
+            nonce: nonce || null,
+            verified_at: new Date().toISOString(),
+            key_type: mirrorAccount.key?._type,
+            mirror_account: mirrorAccount.account,
           },
-          { onConflict: 'chain_id, address' }
-        )
-        .select()
-        .single();
+        },
+        existingWallet?.id ?? null
+      );
 
       if (upsertError || !walletRecord) {
         return NextResponse.json(
@@ -820,33 +818,30 @@ export async function POST(req: NextRequest) {
       .eq('user_id', user.id)
       .eq('kind', 'hedera');
 
-    // Upsert the Hedera wallet record strictly bound to the authenticated user.id
-    const { data: walletRecord, error: upsertError } = await supabase
-      .from('wallets')
-      .upsert(
-        {
-          user_id: user.id,
-          address: cleanAccountId.toLowerCase(),
-          chain_id: cleanChainId,
-          kind: 'hedera',
-          is_primary: true,
-          smart_account_upgraded: false,
-          network: cleanNetwork,
-          public_key: verifiedPublicKeyHex,
-          verified: true,
-          verification_metadata: {
-            signer_type: 'native_hedera',
-            verified_at: new Date().toISOString(),
-            mirror_account: mirrorAccount.account,
-            key_type: mirrorAccount.key?._type,
-            verification_method: verificationMethod,
-          },
-          evm_address: mirrorAccount.evm_address || null,
+    // Save or update the Hedera wallet record strictly bound to the authenticated user.id
+    const { wallet: walletRecord, error: upsertError } = await saveWalletByChainAndAddress(
+      supabase,
+      {
+        user_id: user.id,
+        address: cleanAccountId.toLowerCase(),
+        chain_id: cleanChainId,
+        kind: 'hedera',
+        is_primary: true,
+        smart_account_upgraded: false,
+        network: cleanNetwork,
+        public_key: verifiedPublicKeyHex,
+        verified: true,
+        verification_metadata: {
+          signer_type: 'native_hedera',
+          verified_at: new Date().toISOString(),
+          mirror_account: mirrorAccount.account,
+          key_type: mirrorAccount.key?._type,
+          verification_method: verificationMethod,
         },
-        { onConflict: 'chain_id, address' }
-      )
-      .select()
-      .single();
+        evm_address: mirrorAccount.evm_address || null,
+      },
+      existingWallet?.id ?? null
+    );
 
     if (upsertError || !walletRecord) {
       return NextResponse.json(

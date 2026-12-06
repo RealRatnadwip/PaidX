@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 import { getServerPublicClient, CHAIN_ID } from '@/lib/chain';
 import { getOfficial7702DeleGatorAddress } from '@/lib/eip7702';
+import { saveWalletByChainAndAddress } from '@/lib/server/wallets';
 import { isAddress, verifyMessage, type Address, type Hex } from 'viem';
 
 export const dynamic = 'force-dynamic';
@@ -58,19 +59,29 @@ export async function POST(req: NextRequest) {
 
     const supabase = createServerSupabaseClient();
 
-    // Cross-user claim protection: 409 if address belongs to another user
-    const { data: existingWallet } = await supabase
+    // Cross-user claim protection: 409 if address belongs to another user (across any chain)
+    const { data: existingOtherUser } = await supabase
       .from('wallets')
-      .select('id, user_id, address')
+      .select('id, user_id')
       .eq('address', targetAddress)
+      .neq('user_id', user.id)
+      .limit(1)
       .maybeSingle();
 
-    if (existingWallet && existingWallet.user_id !== user.id) {
+    if (existingOtherUser) {
       return NextResponse.json(
         { error: 'This wallet address is already linked to another user account', code: 'WALLET_CONFLICT' },
         { status: 409 }
       );
     }
+
+    const { data: existingWallet } = await supabase
+      .from('wallets')
+      .select('id, user_id')
+      .eq('chain_id', CHAIN_ID)
+      .eq('address', targetAddress)
+      .eq('user_id', user.id)
+      .maybeSingle();
 
     // Authoritative server-side bytecode check using RPC_URL_SERVER
     let isUpgraded = false;
@@ -98,31 +109,36 @@ export async function POST(req: NextRequest) {
       isUpgraded = false;
     }
 
-    // Demote any existing primary wallets for this user first
+    // Demote any existing primary wallets on this chain for this user first
     await supabase
       .from('wallets')
       .update({ is_primary: false })
-      .eq('user_id', user.id);
+      .eq('user_id', user.id)
+      .eq('chain_id', CHAIN_ID);
 
-    // Upsert target wallet as primary
-    const { data: wallet, error: dbError } = await supabase
-      .from('wallets')
-      .upsert(
-        {
-          user_id: user.id,
-          address: targetAddress,
-          chain_id: CHAIN_ID,
-          kind: isUpgraded ? 'metamask_smart_account' : 'eoa',
-          is_primary: true,
-          smart_account_upgraded: isUpgraded,
-        },
-        { onConflict: 'chain_id, address' }
-      )
-      .select()
-      .single();
+    // Save or update target wallet as primary without relying on PostgreSQL ON CONFLICT
+    const { wallet, error: dbError, conflict } = await saveWalletByChainAndAddress(
+      supabase,
+      {
+        user_id: user.id,
+        address: targetAddress,
+        chain_id: CHAIN_ID,
+        kind: isUpgraded ? 'metamask_smart_account' : 'eoa',
+        is_primary: true,
+        smart_account_upgraded: isUpgraded,
+      },
+      existingWallet?.id ?? null
+    );
 
-    if (dbError) {
-      return NextResponse.json({ error: dbError.message }, { status: 500 });
+    if (conflict) {
+      return NextResponse.json(
+        { error: dbError?.message || 'This wallet address is already linked to another user account', code: 'WALLET_CONFLICT' },
+        { status: 409 }
+      );
+    }
+
+    if (dbError || !wallet) {
+      return NextResponse.json({ error: dbError?.message || 'Failed to save wallet' }, { status: 500 });
     }
 
     return NextResponse.json({

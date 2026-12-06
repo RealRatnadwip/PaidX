@@ -155,6 +155,14 @@ ALTER TABLE public.wallets DROP CONSTRAINT IF EXISTS wallets_kind_check;
 ALTER TABLE public.wallets ADD CONSTRAINT wallets_kind_check
   CHECK (kind IN ('eoa', 'metamask_smart_account', 'hedera'));
 
+-- Remove any duplicate (chain_id, address) rows before enforcing uniqueness so re-runs stay idempotent.
+DELETE FROM public.wallets a
+USING public.wallets b
+WHERE a.chain_id = b.chain_id
+  AND a.address = b.address
+  AND a.ctid < b.ctid;
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_wallets_chain_id_address ON public.wallets(chain_id, address);
 CREATE INDEX IF NOT EXISTS idx_wallets_user_id ON public.wallets(user_id);
 CREATE INDEX IF NOT EXISTS idx_wallets_address ON public.wallets(lower(address));
 CREATE INDEX IF NOT EXISTS idx_wallets_user_kind_primary ON public.wallets(user_id, kind, is_primary);
@@ -221,6 +229,7 @@ UPDATE public.merchants
 SET registration_tx_hash = register_tx_hash
 WHERE registration_tx_hash IS NULL AND register_tx_hash IS NOT NULL;
 
+CREATE UNIQUE INDEX IF NOT EXISTS uq_merchants_owner_user_id ON public.merchants(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_merchants_owner_user_id ON public.merchants(owner_user_id);
 CREATE INDEX IF NOT EXISTS idx_merchants_slug ON public.merchants(slug);
 CREATE INDEX IF NOT EXISTS idx_merchants_status ON public.merchants(status);
