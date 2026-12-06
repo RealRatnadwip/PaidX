@@ -11,7 +11,8 @@ import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { getRealUserSession, UserSession, UserRole } from '@/lib/auth';
 import { registerPasskeyWithServer, obtainPasskeyAssertion } from '@/lib/auth/passkeyClient';
 import { PAYMENT_TOKEN_ADDRESS, truncateAddress, getExplorerTxUrl } from '@/lib/base';
-import { getBrowserPublicClient, getBrowserWalletClient, CHAIN_ID } from '@/lib/chain';
+import { getBrowserPublicClient, getBrowserWalletClient, ensureSepoliaNetwork, CHAIN_ID } from '@/lib/chain';
+import { getMetaMaskEthereumProvider } from '@/lib/hedera/chain';
 import { getUpgradeStatus, checkWalletCapabilities, triggerSmartAccountUpgrade, UpgradeStatusResult } from '@/lib/eip7702';
 import { getCardRegistryAddress, CARD_REGISTRY_ABI, ERC20_ABI } from '@/lib/contracts';
 import { isAddress, parseUnits, type Address, type Hash, type Hex } from 'viem';
@@ -130,6 +131,7 @@ export default function OnboardingPage() {
       setNativeAccountId(createData.accountId);
       setUserRecoveryShare(createData.userRecoveryShare);
       setConnectedAddress(createData.evmAddress);
+      setWalletId(createData.walletId ?? null);
       setNativeMpcStatus('success');
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to create native MPC wallet';
@@ -137,6 +139,37 @@ export default function OnboardingPage() {
       setNativeMpcStatus('error');
     }
   };
+
+  const persistWalletOnServer = useCallback(
+    async (address: Address): Promise<string | null> => {
+      const { data: authSession } = await supabase.auth.getSession();
+      const token = authSession.session?.access_token;
+      if (!token) {
+        throw new Error('Authentication session expired. Please sign in again.');
+      }
+
+      const res = await fetch('/api/wallets/save', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ address }),
+      });
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to save wallet on server');
+      }
+
+      const savedId = (data.wallet?.id as string | undefined) ?? null;
+      if (!savedId) {
+        throw new Error('Wallet saved without a database record ID. Please reconnect MetaMask.');
+      }
+      return savedId;
+    },
+    [supabase]
+  );
 
   // Load user session
   useEffect(() => {
@@ -147,24 +180,26 @@ export default function OnboardingPage() {
         return;
       }
       setSession(s);
-      if (s.eoaAddress && isAddress(s.eoaAddress)) {
-        setConnectedAddress(s.eoaAddress as Address);
-      }
-      // Re-fetch primary wallet from Supabase to persist walletId across refresh
+      // Re-fetch primary EVM wallet for the active chain from Supabase to persist walletId across refresh
       const { data: w } = await supabase
         .from('wallets')
         .select('id, address')
         .eq('user_id', s.id)
+        .eq('chain_id', CHAIN_ID)
         .order('is_primary', { ascending: false })
         .limit(1)
         .maybeSingle();
 
-      if (w) {
+      if (w?.id && w.address && isAddress(w.address)) {
         setWalletId(w.id);
-        if (w.address && isAddress(w.address)) {
-          setConnectedAddress(w.address as Address);
-          const statusRes = await getUpgradeStatus(w.address as Address);
-          setUpgradeStatus(statusRes);
+        setConnectedAddress(w.address as Address);
+        const statusRes = await getUpgradeStatus(w.address as Address);
+        setUpgradeStatus(statusRes);
+      } else {
+        setWalletId(null);
+        const fallbackAddr = s.smartAccountAddress || s.eoaAddress;
+        if (fallbackAddr && isAddress(fallbackAddr)) {
+          setConnectedAddress(fallbackAddr as Address);
         }
       }
     }
@@ -173,30 +208,43 @@ export default function OnboardingPage() {
 
   // AccountsChanged listener
   useEffect(() => {
-    if (typeof window === 'undefined' || !window.ethereum) return;
+    const provider = getMetaMaskEthereumProvider();
+    if (!provider?.on) return;
 
     const handleAccountsChanged = async (accounts: unknown) => {
       const accList = accounts as string[];
       if (accList && accList.length > 0 && isAddress(accList[0])) {
         const newAddr = accList[0].toLowerCase() as Address;
+        setWalletId(null);
         setConnectedAddress(newAddr);
+        try {
+          const savedId = await persistWalletOnServer(newAddr);
+          setWalletId(savedId);
+        } catch (err) {
+          console.warn('[Onboarding] Account switch wallet sync notice:', err);
+        }
         const statusRes = await getUpgradeStatus(newAddr);
         setUpgradeStatus(statusRes);
         const s = await getRealUserSession();
         setSession(s);
+      } else {
+        setConnectedAddress(null);
+        setWalletId(null);
+        setStep(2);
       }
     };
 
-    window.ethereum.on?.('accountsChanged', handleAccountsChanged);
+    provider.on('accountsChanged', handleAccountsChanged);
     return () => {
-      window.ethereum.removeListener?.('accountsChanged', handleAccountsChanged);
+      provider.removeListener?.('accountsChanged', handleAccountsChanged);
     };
-  }, []);
+  }, [persistWalletOnServer]);
 
   const handleSwitchWallet = async () => {
-    if (typeof window === 'undefined' || !window.ethereum) return;
+    const provider = getMetaMaskEthereumProvider();
+    if (!provider?.request) return;
     try {
-      await window.ethereum.request({
+      await provider.request({
         method: 'wallet_requestPermissions',
         params: [{ eth_accounts: {} }],
       });
@@ -206,31 +254,18 @@ export default function OnboardingPage() {
     }
   };
 
-  // Ensure user is on Sepolia
-  const ensureSepoliaChain = async () => {
-    if (typeof window === 'undefined' || !window.ethereum) return;
-    const chainIdHex = await window.ethereum.request({ method: 'eth_chainId' });
-    const currentId = parseInt(chainIdHex as string, 16);
-    if (currentId !== CHAIN_ID) {
-      await window.ethereum.request({
-        method: 'wallet_switchEthereumChain',
-        params: [{ chainId: `0x${CHAIN_ID.toString(16)}` }],
-      });
-    }
-  };
-
   // Step 2: Connect MetaMask and save via Server verification route
   const handleConnectWallet = async () => {
     setIsConnectingWallet(true);
     setWalletError(null);
 
     try {
-      if (typeof window === 'undefined' || !window.ethereum) {
+      const provider = getMetaMaskEthereumProvider();
+      if (!provider?.request) {
         throw new Error('MetaMask is not installed. Please install MetaMask to proceed.');
       }
 
-      await ensureSepoliaChain();
-      const accounts = (await window.ethereum.request({
+      const accounts = (await provider.request({
         method: 'eth_requestAccounts',
       })) as string[];
 
@@ -238,28 +273,13 @@ export default function OnboardingPage() {
         throw new Error('No account selected in MetaMask.');
       }
 
+      await ensureSepoliaNetwork(provider);
+
       const address = accounts[0].toLowerCase() as Address;
+      const savedWalletId = await persistWalletOnServer(address);
+
       setConnectedAddress(address);
-
-      // Save to server-verified route (/api/wallets/save)
-      const { data: authSession } = await supabase.auth.getSession();
-      const token = authSession.session?.access_token;
-
-      const res = await fetch('/api/wallets/save', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({ address }),
-      });
-
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Failed to save wallet on server');
-      }
-
-      setWalletId(data.wallet?.id);
+      setWalletId(savedWalletId);
 
       // Check bytecode upgrade status
       const statusRes = await getUpgradeStatus(address);
@@ -346,7 +366,13 @@ export default function OnboardingPage() {
 
   // Step 4: Grant Spending Allowance
   const handleGrantPermission = async () => {
-    if (!connectedAddress) return;
+    if (!connectedAddress) {
+      const msg = 'Please connect your wallet before granting spending allowance.';
+      setPermissionError(msg);
+      setWalletError(msg);
+      setStep(2);
+      return;
+    }
     setIsSavingPermission(true);
     setPermissionError(null);
 
@@ -359,12 +385,28 @@ export default function OnboardingPage() {
 
       let effectiveWalletId = walletId;
       if (!effectiveWalletId && connectedAddress) {
-        const { data: w } = await supabase
+        let query = supabase
           .from('wallets')
           .select('id')
           .eq('address', connectedAddress.toLowerCase())
-          .maybeSingle();
+          .eq('chain_id', CHAIN_ID);
+        if (session?.id) {
+          query = query.eq('user_id', session.id);
+        }
+        const { data: w } = await query.maybeSingle();
         effectiveWalletId = w?.id || null;
+      }
+
+      if (!effectiveWalletId && connectedAddress) {
+        try {
+          effectiveWalletId = await persistWalletOnServer(connectedAddress);
+          setWalletId(effectiveWalletId);
+        } catch (saveErr: unknown) {
+          const saveMsg = saveErr instanceof Error ? saveErr.message : 'Please connect your wallet before granting spending allowance.';
+          setWalletError(saveMsg);
+          setStep(2);
+          throw new Error(saveMsg);
+        }
       }
 
       if (!effectiveWalletId) {
@@ -578,16 +620,23 @@ export default function OnboardingPage() {
     try {
       const slug = (merchantSlug || businessName.toLowerCase().replace(/[^a-z0-9]/g, '-')).replace(/^-|-$/g, '');
 
-      const { error: dbError } = await supabase.from('merchants').upsert(
-        {
-          owner_user_id: session.id,
-          name: businessName.trim() || 'My Retail Store',
-          slug: slug || 'store',
-          payout_address: payoutAddress.trim().toLowerCase(),
-          status: 'pending',
-        },
-        { onConflict: 'owner_user_id' }
-      );
+      const merchantPayload = {
+        owner_user_id: session.id,
+        name: businessName.trim() || 'My Retail Store',
+        slug: slug || 'store',
+        payout_address: payoutAddress.trim().toLowerCase(),
+        status: 'pending',
+      };
+
+      const { data: existingMerchant } = await supabase
+        .from('merchants')
+        .select('id')
+        .eq('owner_user_id', session.id)
+        .maybeSingle();
+
+      const { error: dbError } = existingMerchant?.id
+        ? await supabase.from('merchants').update(merchantPayload).eq('id', existingMerchant.id)
+        : await supabase.from('merchants').insert(merchantPayload);
 
       if (dbError) throw dbError;
 
@@ -638,7 +687,7 @@ export default function OnboardingPage() {
             type="button"
             onClick={() => {
               setRole('payer');
-              setStep(connectedAddress ? (upgradeStatus.status === 'upgraded' ? 4 : 3) : 2);
+              setStep(connectedAddress && walletId ? (upgradeStatus.status === 'upgraded' ? 4 : 3) : 2);
             }}
             className={`py-2.5 px-3 rounded-lg text-xs font-semibold transition-all flex items-center justify-center gap-2 ${
               role === 'payer'

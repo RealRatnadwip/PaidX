@@ -1,6 +1,7 @@
 import { http, fallback, createPublicClient, createWalletClient, custom, type Address } from 'viem';
 import { sepolia } from 'viem/chains';
 import { PAYMENT_TOKEN_ADDRESS } from '@/lib/base';
+import { getMetaMaskEthereumProvider } from '@/lib/hedera/chain';
 
 export { sepolia, PAYMENT_TOKEN_ADDRESS };
 
@@ -102,7 +103,7 @@ export const SEPOLIA_CHAIN_ID_HEX = '0xaa36a7'; // 11155111
  * If the current chain is not Sepolia, prompts MetaMask to switch or add the chain.
  */
 export async function ensureSepoliaNetwork(ethereum?: any): Promise<void> {
-  const provider = ethereum || (typeof window !== 'undefined' ? (window as any).ethereum : null);
+  const provider = getMetaMaskEthereumProvider(ethereum);
   if (!provider || !provider.request) {
     throw new Error('MetaMask is not available in the browser.');
   }
@@ -148,13 +149,14 @@ export async function ensureSepoliaNetwork(ethereum?: any): Promise<void> {
  * Automatically ensures MetaMask is switched to Ethereum Sepolia before creating the client.
  */
 export async function getBrowserWalletClient(account?: Address) {
-  if (typeof window === 'undefined' || !(window as any).ethereum) {
+  const provider = getMetaMaskEthereumProvider();
+  if (!provider) {
     throw new Error('MetaMask is not available in the browser.');
   }
-  await ensureSepoliaNetwork((window as any).ethereum);
+  await ensureSepoliaNetwork(provider);
   return createWalletClient({
     account,
     chain: sepolia,
-    transport: custom((window as any).ethereum),
+    transport: custom(provider),
   });
 }

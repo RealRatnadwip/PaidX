@@ -1,6 +1,7 @@
 import { type Address, type PublicClient, getAddress, isAddress } from 'viem';
 import { getSmartAccountsEnvironment } from '@metamask/smart-accounts-kit';
 import { getBrowserPublicClient, CHAIN_ID } from '@/lib/chain';
+import { getMetaMaskEthereumProvider } from '@/lib/hedera/chain';
 
 export type UpgradeStatus = 'upgraded' | 'not_upgraded' | 'unknown';
 
@@ -95,13 +96,14 @@ export async function getUpgradeStatus(
 export async function checkWalletCapabilities(
   chainId: number = CHAIN_ID
 ): Promise<{ ready: boolean; reason?: string }> {
-  if (typeof window === 'undefined' || !window.ethereum) {
+  const provider = getMetaMaskEthereumProvider();
+  if (!provider?.request) {
     return { ready: false, reason: 'MetaMask not detected in browser' };
   }
 
   try {
     const hexChainId = `0x${chainId.toString(16)}`;
-    const capabilities = (await window.ethereum.request({
+    const capabilities = (await provider.request({
       method: 'wallet_getCapabilities',
     })) as Record<string, any>;
 
@@ -133,7 +135,8 @@ export async function triggerSmartAccountUpgrade(
   userAddress: Address,
   chainId: number = CHAIN_ID
 ): Promise<{ success: boolean; callId?: string; error?: string }> {
-  if (typeof window === 'undefined' || !window.ethereum) {
+  const provider = getMetaMaskEthereumProvider();
+  if (!provider?.request) {
     return { success: false, error: 'MetaMask not detected' };
   }
 
@@ -155,7 +158,7 @@ export async function triggerSmartAccountUpgrade(
       },
     ];
 
-    const callId = (await window.ethereum.request({
+    const callId = (await provider.request({
       method: 'wallet_sendCalls',
       params: [
         {
