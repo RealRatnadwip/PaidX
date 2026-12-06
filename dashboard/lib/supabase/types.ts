@@ -746,24 +746,6 @@ export type Database = {
           note: string | null;
           failure_reason: string | null;
           confirmed_at: string | null;
-      mpc_keys: {
-        Row: {
-          id: string;
-          user_id: string | null;
-          wallet_id: string | null;
-          account_id: string;
-          curve: string;
-          public_key_hex: string;
-          public_key_der: string;
-          threshold: number;
-          total_shares: number;
-          encrypted_agent_share: Json;
-          agent_share_fingerprint: string;
-          encrypted_server_share: Json;
-          recovery_share_fingerprint: string;
-          status: string;
-          key_rotation_count: number;
-          revoked_at: string | null;
           created_at: string;
           updated_at: string;
         };
@@ -794,21 +776,6 @@ export type Database = {
           note?: string | null;
           failure_reason?: string | null;
           confirmed_at?: string | null;
-          user_id?: string | null;
-          wallet_id?: string | null;
-          account_id: string;
-          curve: string;
-          public_key_hex: string;
-          public_key_der: string;
-          threshold?: number;
-          total_shares?: number;
-          encrypted_agent_share: Json;
-          agent_share_fingerprint: string;
-          encrypted_server_share: Json;
-          recovery_share_fingerprint: string;
-          status?: string;
-          key_rotation_count?: number;
-          revoked_at?: string | null;
           created_at?: string;
           updated_at?: string;
         };
@@ -839,6 +806,54 @@ export type Database = {
           note?: string | null;
           failure_reason?: string | null;
           confirmed_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
+      mpc_keys: {
+        Row: {
+          id: string;
+          user_id: string | null;
+          wallet_id: string | null;
+          account_id: string;
+          curve: string;
+          public_key_hex: string;
+          public_key_der: string;
+          threshold: number;
+          total_shares: number;
+          encrypted_agent_share: Json;
+          agent_share_fingerprint: string;
+          encrypted_server_share: Json;
+          recovery_share_fingerprint: string;
+          status: string;
+          key_rotation_count: number;
+          revoked_at: string | null;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id?: string | null;
+          wallet_id?: string | null;
+          account_id: string;
+          curve: string;
+          public_key_hex: string;
+          public_key_der: string;
+          threshold?: number;
+          total_shares?: number;
+          encrypted_agent_share: Json;
+          agent_share_fingerprint: string;
+          encrypted_server_share: Json;
+          recovery_share_fingerprint: string;
+          status?: string;
+          key_rotation_count?: number;
+          revoked_at?: string | null;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
           user_id?: string | null;
           wallet_id?: string | null;
           account_id?: string;
@@ -869,6 +884,35 @@ export type Database = {
           avatar_url: string | null;
           last_sent_at: string | null;
           send_count: number;
+          created_at: string;
+          updated_at: string;
+        };
+        Insert: {
+          id?: string;
+          user_id: string;
+          ens_name?: string | null;
+          address: string;
+          label?: string | null;
+          avatar_url?: string | null;
+          last_sent_at?: string | null;
+          send_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Update: {
+          id?: string;
+          user_id?: string;
+          ens_name?: string | null;
+          address?: string;
+          label?: string | null;
+          avatar_url?: string | null;
+          last_sent_at?: string | null;
+          send_count?: number;
+          created_at?: string;
+          updated_at?: string;
+        };
+        Relationships: [];
+      };
       delegated_agent_sessions: {
         Row: {
           id: string;
@@ -885,13 +929,6 @@ export type Database = {
         };
         Insert: {
           id?: string;
-          user_id: string;
-          ens_name?: string | null;
-          address: string;
-          label?: string | null;
-          avatar_url?: string | null;
-          last_sent_at?: string | null;
-          send_count?: number;
           agent_id: string;
           user_id: string;
           wallet_id: string;
@@ -904,14 +941,6 @@ export type Database = {
           updated_at?: string;
         };
         Update: {
-          id?: string;
-          user_id?: string;
-          ens_name?: string | null;
-          address?: string;
-          label?: string | null;
-          avatar_url?: string | null;
-          last_sent_at?: string | null;
-          send_count?: number;
           agent_id?: string;
           user_id?: string;
           wallet_id?: string;
@@ -1006,6 +1035,9 @@ export type Database = {
           meta?: Json | null;
           created_at?: string;
           updated_at?: string;
+        };
+        Relationships: [];
+      };
       mpc_intent_nonces: {
         Row: {
           nonce_hash: string;

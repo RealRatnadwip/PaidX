@@ -3,7 +3,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
-import { Input } from '@/components/ui/Input';
 import { Badge } from '@/components/ui/Badge';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import {
@@ -13,7 +12,6 @@ import {
   Mail,
   Eye,
   XCircle,
-  UserPlus,
   Copy,
 } from 'lucide-react';
 
@@ -40,19 +38,10 @@ interface RecoveryTicket {
   } | null;
 }
 
-interface SupervisorRecord {
-  id: string;
-  email: string;
-  added_by_email: string;
-  is_active: boolean;
-}
-
 export function RecoveryQueuePanel() {
   const supabase = createBrowserSupabaseClient();
   const [tickets, setTickets] = useState<RecoveryTicket[]>([]);
-  const [operatorRole, setOperatorRole] = useState<'super_admin' | 'supervisor' | null>(null);
-  const [supervisors, setSupervisors] = useState<SupervisorRecord[]>([]);
-  const [newSupervisorEmail, setNewSupervisorEmail] = useState('');
+  const [operatorRole, setOperatorRole] = useState<'admin' | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [generatedLink, setGeneratedLink] = useState<string | null>(null);
@@ -73,21 +62,11 @@ export function RecoveryQueuePanel() {
       });
       const data = await res.json();
       if (!res.ok) {
-        setFeedback(data.error || 'Not authorized as Super Admin or Supervisor.');
+        setFeedback(data.error || 'Not authorized as Admin.');
         return;
       }
       setTickets(data.tickets || []);
       setOperatorRole(data.operatorRole || null);
-
-      if (data.operatorRole === 'super_admin') {
-        const supRes = await fetch('/api/admin/recovery-requests/supervisors', {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        if (supRes.ok) {
-          const supData = await supRes.json();
-          setSupervisors(supData.supervisors || []);
-        }
-      }
     } catch {
       setFeedback('Failed to load recovery queue.');
     } finally {
@@ -124,27 +103,6 @@ export function RecoveryQueuePanel() {
     }
     setFeedback(data.resolutionMessage || 'Ticket updated.');
     if (data.generatedLink) setGeneratedLink(data.generatedLink);
-    await loadData();
-  };
-
-  const handleAddSupervisor = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const token = await getToken();
-    const res = await fetch('/api/admin/recovery-requests/supervisors', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({ email: newSupervisorEmail, isActive: true }),
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      setFeedback(data.error || 'Failed to add supervisor.');
-      return;
-    }
-    setNewSupervisorEmail('');
-    setFeedback(`Added supervisor: ${data.email}`);
     await loadData();
   };
 
@@ -185,35 +143,6 @@ export function RecoveryQueuePanel() {
             <Copy className="w-3 h-3 mr-1" /> Copy Link
           </Button>
         </div>
-      )}
-
-      {operatorRole === 'super_admin' && (
-        <Card className="p-4 space-y-3">
-          <div className="text-sm font-semibold flex items-center gap-2">
-            <UserPlus className="w-4 h-4 text-[#1749F5]" />
-            <span>Manage Approved Supervisors (Super Admin Only)</span>
-          </div>
-          <form onSubmit={handleAddSupervisor} className="flex gap-2">
-            <Input
-              placeholder="supervisor@paidx.cc"
-              type="email"
-              value={newSupervisorEmail}
-              onChange={(e) => setNewSupervisorEmail(e.target.value)}
-            />
-            <Button type="submit" variant="primary" size="sm">
-              Add Supervisor
-            </Button>
-          </form>
-          {supervisors.length > 0 && (
-            <div className="flex flex-wrap gap-2 pt-1">
-              {supervisors.map((s) => (
-                <Badge key={s.id} variant={s.is_active ? 'active' : 'default'}>
-                  {s.email}
-                </Badge>
-              ))}
-            </div>
-          )}
-        </Card>
       )}
 
       <div className="space-y-3">

@@ -3,10 +3,10 @@ import crypto from 'crypto';
 import { createClient } from '@supabase/supabase-js';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 
-export type RecoveryOperatorRole = 'super_admin' | 'supervisor';
+export type RecoveryOperatorRole = 'admin';
 
 export interface RecoveryOperator {
-  userId: string | null;
+  userId: string;
   email: string;
   role: RecoveryOperatorRole;
 }
@@ -33,69 +33,39 @@ export function getRecoveryAdminClient() {
   return createServerSupabaseClient();
 }
 
-export function getSuperAdminEmail(): string {
-  return (process.env.SUPER_ADMIN_EMAIL || '').trim().toLowerCase();
-}
-
-export function isSuperAdminEmail(email: string | null | undefined): boolean {
-  const configured = getSuperAdminEmail();
-  if (!configured || !email) return false;
-  return email.trim().toLowerCase() === configured;
-}
-
 /**
- * Verifies that the caller is either the exclusive Super Admin (`SUPER_ADMIN_EMAIL`
- * or `x-super-admin-key` matching `SUPER_ADMIN_SECRET_KEY`) or an active supervisor
- * in `public.recovery_supervisors`. Regular users always return `null`.
+ * Verifies that the caller presents a valid Supabase Auth Bearer JWT whose
+ * `public.profiles.role` is `'admin'`. Regular users always return `null`.
  */
 export async function verifyRecoveryOperator(
   request: Request
 ): Promise<RecoveryOperator | null> {
-  const secretHeader = request.headers.get('x-super-admin-key')?.trim();
-  const configuredSecret = process.env.SUPER_ADMIN_SECRET_KEY?.trim();
-  if (configuredSecret && secretHeader && secretHeader === configuredSecret) {
-    return {
-      userId: null,
-      email: getSuperAdminEmail() || 'superadmin@paidx.cc',
-      role: 'super_admin',
-    };
-  }
-
   const authHeader = request.headers.get('authorization') || '';
   const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   if (!token) return null;
 
   const supabase = getRecoveryAdminClient();
   const { data: userData, error } = await supabase.auth.getUser(token);
-  if (error || !userData?.user?.email) {
+  if (error || !userData?.user?.id || !userData?.user?.email) {
     return null;
   }
 
   const email = userData.user.email.trim().toLowerCase();
-  if (isSuperAdminEmail(email)) {
-    return {
-      userId: userData.user.id,
-      email,
-      role: 'super_admin',
-    };
-  }
-
-  const { data: supervisor } = await supabase
-    .from('recovery_supervisors')
-    .select('id, is_active')
-    .eq('email', email)
-    .eq('is_active', true)
+  const { data: profile } = await supabase
+    .from('profiles')
+    .select('role')
+    .eq('id', userData.user.id)
     .maybeSingle();
 
-  if (supervisor) {
-    return {
-      userId: userData.user.id,
-      email,
-      role: 'supervisor',
-    };
+  if (profile?.role !== 'admin') {
+    return null;
   }
 
-  return null;
+  return {
+    userId: userData.user.id,
+    email,
+    role: 'admin',
+  };
 }
 
 export function generateReferenceCode(): string {

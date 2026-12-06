@@ -45,7 +45,7 @@ export default function AdminDashboardPage() {
 
   const [isLoadingAuth, setIsLoadingAuth] = useState(true);
   const [isAuthorized, setIsAuthorized] = useState(false);
-  const [recoveryOperatorRole, setRecoveryOperatorRole] = useState<'super_admin' | 'supervisor' | null>(null);
+  const [recoveryOperatorRole, setRecoveryOperatorRole] = useState<'admin' | null>(null);
   const [adminTab, setAdminTab] = useState<'merchants' | 'recovery'>('merchants');
   const [authError, setAuthError] = useState<string | null>(null);
 
