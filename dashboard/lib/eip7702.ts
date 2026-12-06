@@ -1,7 +1,7 @@
 import { type Address, type PublicClient, getAddress, isAddress } from 'viem';
 import { getSmartAccountsEnvironment } from '@metamask/smart-accounts-kit';
 import { getBrowserPublicClient, CHAIN_ID } from '@/lib/chain';
-import { getMetaMaskEthereumProvider } from '@/lib/hedera/chain';
+import { waitForMetaMaskProvider } from '@/lib/hedera/chain';
 
 export type UpgradeStatus = 'upgraded' | 'not_upgraded' | 'unknown';
 
@@ -96,7 +96,7 @@ export async function getUpgradeStatus(
 export async function checkWalletCapabilities(
   chainId: number = CHAIN_ID
 ): Promise<{ ready: boolean; reason?: string }> {
-  const provider = getMetaMaskEthereumProvider();
+  const provider = await waitForMetaMaskProvider();
   if (!provider?.request) {
     return { ready: false, reason: 'MetaMask not detected in browser' };
   }
@@ -135,7 +135,7 @@ export async function triggerSmartAccountUpgrade(
   userAddress: Address,
   chainId: number = CHAIN_ID
 ): Promise<{ success: boolean; callId?: string; error?: string }> {
-  const provider = getMetaMaskEthereumProvider();
+  const provider = await waitForMetaMaskProvider();
   if (!provider?.request) {
     return { success: false, error: 'MetaMask not detected' };
   }
