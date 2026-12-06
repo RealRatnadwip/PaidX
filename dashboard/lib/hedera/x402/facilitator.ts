@@ -5,6 +5,7 @@ import {
   TokenId,
 } from '@hiero-ledger/sdk';
 import { getHashScanTxUrl } from '../mirrorNode';
+import { extractTransactionDebitAccounts } from '../hts';
 import type {
   X402PaymentRequirements,
   X402PaymentPayload,
@@ -29,6 +30,109 @@ let testFacilitatorMock: {
 
 export function setTestFacilitatorMock(mock: typeof testFacilitatorMock) {
   testFacilitatorMock = mock;
+}
+
+interface FacilitatorKindEntry {
+  x402Version?: number;
+  scheme?: string;
+  network?: string;
+  extra?: {
+    feePayer?: string;
+    feePayerAccount?: string;
+    assets?: string[];
+    supportedAssets?: string[];
+    supportedAssetTransferMethods?: string[];
+    [key: string]: unknown;
+  };
+}
+
+/**
+ * Normalizes both standard x402 v1/v2 /supported responses (`kinds` + `signers`)
+ * and legacy flat responses (`networks`, `schemes`, `assets`) into a uniform shape.
+ */
+export function normalizeSupportedCapabilities(
+  data: Record<string, any>,
+  required?: { network?: string; scheme?: string; asset?: string }
+): FacilitatorSupportedResponse {
+  const rawKinds: FacilitatorKindEntry[] | null =
+    Array.isArray(data?.kinds) && data.kinds.length > 0
+      ? data.kinds
+      : Array.isArray(data?.supportedKinds) && data.supportedKinds.length > 0
+        ? data.supportedKinds
+        : null;
+
+  if (rawKinds) {
+    const networks = Array.from(
+      new Set(
+        rawKinds
+          .map((k) => (typeof k?.network === 'string' ? k.network.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+
+    const networkKinds = required?.network
+      ? rawKinds.filter((k) => k?.network === required.network)
+      : rawKinds;
+
+    const schemes = Array.from(
+      new Set(
+        networkKinds
+          .map((k) => (typeof k?.scheme === 'string' ? k.scheme.trim() : ''))
+          .filter(Boolean)
+      )
+    );
+
+    const matchedKind =
+      networkKinds.find((k) => !required?.scheme || k?.scheme === required.scheme) ||
+      networkKinds[0];
+
+    const targetNetwork = required?.network || matchedKind?.network;
+    const namespace = targetNetwork?.includes(':') ? targetNetwork.split(':')[0] : undefined;
+    const signers = data?.signers && typeof data.signers === 'object' ? data.signers : undefined;
+    const signerFallback =
+      (targetNetwork && Array.isArray(signers?.[targetNetwork]) ? signers[targetNetwork][0] : undefined) ||
+      (namespace && Array.isArray(signers?.[`${namespace}:*`]) ? signers[`${namespace}:*`][0] : undefined);
+
+    const feePayerAccount =
+      matchedKind?.extra?.feePayer ||
+      matchedKind?.extra?.feePayerAccount ||
+      signerFallback ||
+      data?.feePayerAccount ||
+      data?.feePayer;
+
+    const explicitAssets =
+      matchedKind?.extra?.assets ||
+      matchedKind?.extra?.supportedAssets ||
+      data?.assets ||
+      data?.supportedAssets;
+
+    const assets = Array.isArray(explicitAssets)
+      ? explicitAssets
+      : matchedKind
+        ? ['*']
+        : [];
+
+    const methods =
+      matchedKind?.extra?.supportedAssetTransferMethods ||
+      data?.methods ||
+      ['cryptoTransfer'];
+
+    return {
+      networks,
+      schemes,
+      assets,
+      methods,
+      ...(feePayerAccount ? { feePayerAccount } : {}),
+    };
+  }
+
+  return {
+    networks: data?.networks || data?.supportedNetworks || [],
+    schemes: data?.schemes || data?.supportedSchemes || [],
+    assets: data?.assets || data?.supportedAssets || [],
+    methods: data?.methods || ['cryptoTransfer'],
+    feePayerAccount: data?.feePayerAccount || data?.feePayer,
+  };
 }
 
 /**
@@ -67,13 +171,7 @@ export async function checkFacilitatorCapabilities(
     }
 
     const data = await res.json();
-    const supported: FacilitatorSupportedResponse = {
-      networks: data.networks || data.supportedNetworks || [],
-      schemes: data.schemes || data.supportedSchemes || [],
-      assets: data.assets || data.supportedAssets || [],
-      methods: data.methods || ['cryptoTransfer'],
-      feePayerAccount: data.feePayerAccount || data.feePayer,
-    };
+    const supported = normalizeSupportedCapabilities(data, required);
 
     validateCapabilities(supported, required);
     return supported;
@@ -145,10 +243,34 @@ export function validateTransactionBytesAgainstRequirements(
     const txBytes = Buffer.from(payload.transactionBytes, 'base64');
     const tx = TransferTransaction.fromBytes(txBytes) as TransferTransaction;
 
-    // 1. Validate Transaction ID & Payer
-    const payer = tx.transactionId?.accountId?.toString();
-    if (!payer) {
+    // 1. Validate Transaction ID & Payer (supporting fee-sponsored transactionIds)
+    const txIdAccount = tx.transactionId?.accountId?.toString();
+    if (!txIdAccount) {
       return { valid: false, error: 'Transaction is missing a valid payer transactionId' };
+    }
+
+    const debitAccounts = extractTransactionDebitAccounts(tx);
+    if (debitAccounts.length > 1) {
+      return {
+        valid: false,
+        error: `Security Exception: Transaction contains multiple debiting payer accounts [${debitAccounts.join(', ')}]`,
+      };
+    }
+
+    const payer = debitAccounts.length === 1 ? debitAccounts[0] : txIdAccount;
+    const expectedFeePayer = requirements.extra?.feePayer?.trim();
+    if (expectedFeePayer) {
+      if (txIdAccount !== expectedFeePayer && txIdAccount !== payer) {
+        return {
+          valid: false,
+          error: `Transaction fee payer mismatch: expected "${expectedFeePayer}" or "${payer}", got "${txIdAccount}"`,
+        };
+      }
+    } else if (txIdAccount !== payer) {
+      return {
+        valid: false,
+        error: `Transaction payer mismatch: transactionId account "${txIdAccount}" does not match debit payer "${payer}"`,
+      };
     }
 
     // 2. Validate Signature Structure (Fail closed if unsigned)
@@ -313,9 +435,29 @@ export function validateTransactionBytesAgainstRequirements(
 }
 
 /**
+ * Builds an x402 v2 verify/settle request body compatible with standard x402 facilitators (e.g. x402.org/facilitator).
+ */
+export function buildFacilitatorRequestBody(
+  payload: X402PaymentPayload,
+  requirements: X402PaymentRequirements
+) {
+  return {
+    x402Version: 2,
+    paymentPayload: {
+      x402Version: 2,
+      accepted: requirements,
+      payload: {
+        transaction: payload.transactionBytes,
+      },
+    },
+    paymentRequirements: requirements,
+  };
+}
+
+/**
  * Hedera x402 Facilitator Verification Endpoint
  * Submits the signed payload and exact requirements to the facilitator's /verify endpoint.
- * Requires facilitator response to contain valid === true.
+ * Requires facilitator response to contain isValid === true or valid === true.
  * FAILS CLOSED if facilitator is unreachable or returns error.
  */
 export async function verifyPaymentPayload(
@@ -346,7 +488,7 @@ export async function verifyPaymentPayload(
     const res = await fetch(`${externalFacilitatorUrl.replace(/\/$/, '')}/verify`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload, requirements }),
+      body: JSON.stringify(buildFacilitatorRequestBody(payload, requirements)),
     });
 
     if (!res.ok) {
@@ -358,14 +500,22 @@ export async function verifyPaymentPayload(
     }
 
     const data = await res.json();
-    if (data.valid !== true) {
+    const isValid = data?.isValid === true || data?.valid === true;
+    if (!isValid) {
       return {
         valid: false,
-        error: data.error || 'Facilitator verification failed: response valid !== true',
+        error:
+          data?.invalidMessage ||
+          data?.error ||
+          data?.invalidReason ||
+          'Facilitator verification failed: response valid !== true',
       };
     }
 
-    return data;
+    return {
+      valid: true,
+      details: data?.details || localCheck.details,
+    };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Facilitator verification connection failed';
     return {
@@ -402,7 +552,7 @@ export async function settlePaymentPayload(
     const res = await fetch(`${externalFacilitatorUrl.replace(/\/$/, '')}/settle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ payload, requirements }),
+      body: JSON.stringify(buildFacilitatorRequestBody(payload, requirements)),
     });
 
     if (!res.ok) {
@@ -414,7 +564,19 @@ export async function settlePaymentPayload(
     }
 
     const data = await res.json();
-    if (!data.transactionId) {
+    if (data?.success === false) {
+      return {
+        success: false,
+        error:
+          data?.errorMessage ||
+          data?.error ||
+          data?.errorReason ||
+          'Facilitator settlement rejected payment.',
+      };
+    }
+
+    const txId = String(data?.transactionId || data?.transaction || '').trim();
+    if (!txId) {
       return {
         success: false,
         error: 'Facilitator response missing transactionId.',
@@ -423,8 +585,8 @@ export async function settlePaymentPayload(
 
     return {
       success: true,
-      transactionId: data.transactionId,
-      hashScanUrl: data.hashScanUrl || getHashScanTxUrl(data.transactionId),
+      transactionId: txId,
+      hashScanUrl: data.hashScanUrl || getHashScanTxUrl(txId),
     };
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : 'Facilitator settlement network error';
