@@ -28,14 +28,12 @@ Open and execute **`master.sql`** in the Supabase SQL Editor.
 
 ### 2. Full Reset (`drop.sql`)
 
-> **WARNING:** Destructive operation! This deletes all PaidX tables, triggers, functions, and stored data in `public`.
+> **WARNING:** Destructive operation! This drops ALL tables, views, sequences, types, triggers, and functions in `public` **and** deletes all users in `auth.users` (cascading to identities, sessions, and tokens) for a complete blank slate.
 
 To wipe everything and reset the database:
 
 1. Run **`drop.sql`** in the Supabase SQL Editor.
 2. Run **`master.sql`** immediately after to recreate the entire schema and seed data from a clean slate.
-
-*(Optional: `drop.sql` also includes a commented-out `DELETE FROM auth.users;` line if you want to clear Supabase Auth users as well.)*
 
 ---
 
