@@ -7,6 +7,7 @@ import {
 } from '@hiero-ledger/sdk';
 import type { IWalletSigningProvider, SignerPublicKeyInfo } from './types';
 import { getMirrorAccount, type MirrorAccount } from '../mirrorNode';
+import { assertAuthorizedTransactionPayer } from '../hts';
 import { MpcKeyStore } from './keyStore';
 import {
   saveDelegatedSessionToDb,
@@ -320,18 +321,8 @@ export class DelegatedWalletSigningProvider implements IWalletSigningProvider {
       );
     }
 
-    // 1. Verify transaction payer matches the authorized account ID
-    const txPayer = transaction.transactionId?.accountId?.toString();
-    if (!txPayer) {
-      throw new Error(
-        '[Security Exception] Transaction is missing a valid transactionId with payer account.'
-      );
-    }
-    if (txPayer !== cleanId) {
-      throw new Error(
-        `[Security Exception] Transaction payer mismatch: Transaction is set to payer "${txPayer}", but signer is authorized for "${cleanId}".`
-      );
-    }
+    // 1. Verify transaction debiting payer matches the authorized account ID
+    assertAuthorizedTransactionPayer(transaction, cleanId, '[Security Exception]');
 
     // 2. Validate public key against Mirror Node on-chain key structure (FAIL CLOSED)
     let mirrorAccount: MirrorAccount | null;

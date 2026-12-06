@@ -6,7 +6,7 @@ import {
   Hbar,
   TransactionId,
 } from '@hiero-ledger/sdk';
-import { getHederaClient } from './client';
+import { getHederaClient, isValidHederaAccountId } from './client';
 import { getMirrorAccountBalance } from './mirrorNode';
 import { SUPPORTED_HEDERA_ASSETS, type HtsTokenConfig } from './types';
 import {
@@ -88,6 +88,73 @@ export async function getAccountBalances(accountId: string): Promise<{
 }
 
 /**
+ * Extracts all unique account IDs that have a negative (debit) transfer
+ * across native HBAR and HTS token transfers in a TransferTransaction.
+ */
+export function extractTransactionDebitAccounts(tx: TransferTransaction): string[] {
+  const debits = new Set<string>();
+
+  const hbarMap = (tx.hbarTransfers as any)?._map as
+    | Map<string, { toTinybars: () => { toBigInt: () => bigint } }>
+    | undefined;
+  if (hbarMap) {
+    for (const [accountId, amount] of hbarMap.entries()) {
+      if (amount.toTinybars().toBigInt() < 0n) {
+        debits.add(accountId);
+      }
+    }
+  }
+
+  const tokenMap = (tx.tokenTransfers as any)?._map as
+    | Map<string, { _map?: Map<string, { toBigInt: () => bigint }> }>
+    | undefined;
+  if (tokenMap) {
+    for (const accountMap of tokenMap.values()) {
+      if (accountMap?._map) {
+        for (const [accountId, amount] of accountMap._map.entries()) {
+          if (amount.toBigInt() < 0n) {
+            debits.add(accountId);
+          }
+        }
+      }
+    }
+  }
+
+  return Array.from(debits);
+}
+
+/**
+ * Verifies that a TransferTransaction has a valid transactionId and that its
+ * debiting payer matches the authorized signer account (allowing fee-sponsored
+ * transactionIds where the feePayer sponsors gas while the authorized account
+ * is the sole debiting payer).
+ */
+export function assertAuthorizedTransactionPayer(
+  tx: TransferTransaction,
+  authorizedAccountId: string,
+  errorPrefix = '[Security Exception]'
+): void {
+  const txIdAccount = tx.transactionId?.accountId?.toString();
+  if (!txIdAccount) {
+    throw new Error(`${errorPrefix} Transaction is missing a valid transactionId with payer account.`);
+  }
+
+  const debitAccounts = extractTransactionDebitAccounts(tx);
+  if (debitAccounts.length > 1) {
+    throw new Error(
+      `${errorPrefix} Transaction payer mismatch: Multiple debiting accounts [${debitAccounts.join(', ')}] found; signer is authorized only for "${authorizedAccountId}".`
+    );
+  }
+
+  const effectivePayer = debitAccounts.length === 1 ? debitAccounts[0] : txIdAccount;
+  if (effectivePayer !== authorizedAccountId) {
+    throw new Error(
+      `${errorPrefix} Transaction payer mismatch: Transaction is set to payer "${effectivePayer}", but signer is authorized for "${authorizedAccountId}".`
+    );
+  }
+}
+
+/**
  * Constructs an HTS or HBAR TransferTransaction for Hedera x402 payment
  */
 export function buildTransferTransaction({
@@ -114,8 +181,13 @@ export function buildTransferTransaction({
     throw new Error(`Transfer atomic amount must be strictly positive. Received: ${amountBigInt.toString()}`);
   }
 
-  // Set explicit transaction ID with payer account
-  tx.setTransactionId(TransactionId.generate(payer));
+  // Use facilitator fee payer in transactionId when provided so the facilitator sponsors network fees
+  const cleanFeePayer = feePayerAccountId?.trim();
+  const txIdAccount =
+    cleanFeePayer && isValidHederaAccountId(cleanFeePayer)
+      ? AccountId.fromString(cleanFeePayer)
+      : payer;
+  tx.setTransactionId(TransactionId.generate(txIdAccount));
 
   // Determine native HBAR vs HTS Token
   const isHbar = assetId.trim() === '0.0.0' || assetId.trim().toUpperCase() === 'HBAR';

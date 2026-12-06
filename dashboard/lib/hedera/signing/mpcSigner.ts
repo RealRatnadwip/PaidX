@@ -11,6 +11,7 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { keccak_256 } from '@noble/hashes/sha3';
 import type { IWalletSigningProvider, SignerPublicKeyInfo } from './types';
 import { getMirrorAccount, type MirrorAccount } from '../mirrorNode';
+import { assertAuthorizedTransactionPayer } from '../hts';
 import { keyStructureMatches, type MirrorKeyNode } from './delegatedSigner';
 import {
   MpcKeyStore,
@@ -758,16 +759,8 @@ export class MpcWalletSigningProvider implements IWalletSigningProvider {
       throw new Error(`[MPC Security Exception] No active MPC signer configured for account "${cleanId}".`);
     }
 
-    // 1. Verify transaction payer matches the authorized account ID
-    const txPayer = transaction.transactionId?.accountId?.toString();
-    if (!txPayer) {
-      throw new Error('[MPC Security Exception] Transaction is missing a valid transactionId with payer account.');
-    }
-    if (txPayer !== cleanId) {
-      throw new Error(
-        `[MPC Security Exception] Transaction payer mismatch: Transaction is set to payer "${txPayer}", but MPC signer is authorized for "${cleanId}".`
-      );
-    }
+    // 1. Verify transaction debiting payer matches the authorized account ID
+    assertAuthorizedTransactionPayer(transaction, cleanId, '[MPC Security Exception]');
 
     // 2. Validate MPC public key against Mirror Node on-chain key structure (FAIL CLOSED)
     let mirrorAccount: MirrorAccount | null;

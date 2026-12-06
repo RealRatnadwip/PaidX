@@ -4,11 +4,15 @@ import { PrivateKey, AccountId, TokenId, TransferTransaction, Hbar } from '@hier
 import {
   validateTransactionBytesAgainstRequirements,
   checkFacilitatorCapabilities,
+  normalizeSupportedCapabilities,
   setTestFacilitatorMock,
   verifyPaymentPayload,
   settlePaymentPayload,
 } from '../../dashboard/lib/hedera/x402/facilitator.ts';
-import { buildTransferTransaction } from '../../dashboard/lib/hedera/hts.ts';
+import {
+  buildTransferTransaction,
+  assertAuthorizedTransactionPayer,
+} from '../../dashboard/lib/hedera/hts.ts';
 import { setTestMirrorMock, pollTransactionConsensus } from '../../dashboard/lib/hedera/mirrorNode.ts';
 import { closeHederaClient } from '../../dashboard/lib/hedera/client.ts';
 import type { X402PaymentRequirements, X402PaymentPayload } from '../../dashboard/lib/hedera/types.ts';
@@ -307,5 +311,170 @@ test('Phase 3 / Test Cases 11, 12, 13, 19: x402 Protocol, Verification, Settleme
 
     const tx = await pollTransactionConsensus('0.0.123456@9999999999.000000000', 2, 50);
     assert.strictEqual(tx, null);
+  });
+
+  await t.test('x402 v2 /supported: parses kinds + signers schema and extracts Hedera feePayer', async () => {
+    const x402V2Supported = {
+      kinds: [
+        { x402Version: 2, scheme: 'upto', network: 'eip155:84532', extra: { facilitatorAddress: '0xabc' } },
+        { x402Version: 2, scheme: 'exact', network: 'hedera:testnet', extra: { feePayer: '0.0.9185802' } },
+      ],
+      extensions: ['builder-code'],
+      signers: {
+        'hedera:*': ['0.0.9185802'],
+      },
+    };
+
+    const parsed = normalizeSupportedCapabilities(x402V2Supported, {
+      network: 'hedera:testnet',
+      scheme: 'exact',
+      asset: '0.0.0',
+    });
+
+    assert.ok(parsed.networks.includes('hedera:testnet'));
+    assert.deepStrictEqual(parsed.schemes, ['exact']);
+    assert.deepStrictEqual(parsed.assets, ['*']);
+    assert.strictEqual(parsed.feePayerAccount, '0.0.9185802');
+
+    // Fails closed if required network is missing or kinds is empty
+    const emptyParsed = normalizeSupportedCapabilities({ kinds: [] }, { network: 'hedera:testnet' });
+    assert.deepStrictEqual(emptyParsed.networks, []);
+  });
+
+  await t.test('x402 v2 Fee-Sponsored Transaction: uses feePayerAccountId in TransactionId while validating debit payer', () => {
+    const feePayerAccountId = '0.0.9185802';
+    const tx = buildTransferTransaction({
+      payerAccountId,
+      recipientAccountId,
+      assetId: '0.0.0',
+      atomicAmount: '500000000',
+      feePayerAccountId,
+    });
+
+    assert.strictEqual(tx.transactionId?.accountId?.toString(), feePayerAccountId);
+
+    // Authorized signer check allows fee-sponsored txId when debit payer matches authorized account
+    assert.doesNotThrow(() => {
+      assertAuthorizedTransactionPayer(tx, payerAccountId, '[Security Exception]');
+    });
+
+    // Rejects signing if debit payer does not match authorized account
+    assert.throws(
+      () => assertAuthorizedTransactionPayer(tx, '0.0.777777', '[Security Exception]'),
+      /Transaction payer mismatch/i
+    );
+
+    const payload = createSignedPayload(tx);
+    const hbarReqs: X402PaymentRequirements = {
+      scheme: 'exact',
+      network: 'hedera:testnet',
+      amount: '500000000',
+      asset: '0.0.0',
+      payTo: recipientAccountId,
+      maxTimeoutSeconds: 180,
+      extra: { feePayer: feePayerAccountId },
+    };
+
+    const validation = validateTransactionBytesAgainstRequirements(payload, hbarReqs);
+    assert.strictEqual(validation.valid, true);
+    assert.strictEqual(validation.details?.payer, payerAccountId);
+
+    // Rejects unexpected fee payer in transactionId
+    const mismatchReqs: X402PaymentRequirements = {
+      ...hbarReqs,
+      extra: { feePayer: '0.0.9999999' },
+    };
+    const mismatch = validateTransactionBytesAgainstRequirements(payload, mismatchReqs);
+    assert.strictEqual(mismatch.valid, false);
+    assert.match(mismatch.error || '', /fee payer mismatch/i);
+  });
+
+  await t.test('x402 v2 HTTP Wire Format: /supported, /verify, and /settle interoperate with x402.org schema', async () => {
+    const feePayerAccountId = '0.0.9185802';
+    const prevUrl = process.env.HEDERA_FACILITATOR_URL;
+    const prevFetch = globalThis.fetch;
+    process.env.HEDERA_FACILITATOR_URL = 'https://mock-x402.example/facilitator';
+
+    const recordedCalls: Array<{ url: string; body?: any }> = [];
+
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const parsedBody = init?.body ? JSON.parse(String(init.body)) : undefined;
+      recordedCalls.push({ url, body: parsedBody });
+
+      if (url.endsWith('/supported')) {
+        return new Response(
+          JSON.stringify({
+            kinds: [
+              { x402Version: 2, scheme: 'exact', network: 'hedera:testnet', extra: { feePayer: feePayerAccountId } },
+            ],
+            signers: { 'hedera:*': [feePayerAccountId] },
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/verify')) {
+        return new Response(
+          JSON.stringify({ isValid: true, payer: payerAccountId }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      if (url.endsWith('/settle')) {
+        return new Response(
+          JSON.stringify({
+            success: true,
+            transaction: `${feePayerAccountId}@1700000000.123456789`,
+            network: 'hedera:testnet',
+            payer: payerAccountId,
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    }) as typeof fetch;
+
+    try {
+      const caps = await checkFacilitatorCapabilities(undefined, {
+        network: 'hedera:testnet',
+        scheme: 'exact',
+        asset: '0.0.0',
+      });
+      assert.strictEqual(caps.feePayerAccount, feePayerAccountId);
+
+      const tx = buildTransferTransaction({
+        payerAccountId,
+        recipientAccountId,
+        assetId: '0.0.0',
+        atomicAmount: '500000000',
+        feePayerAccountId,
+      });
+      const payload = createSignedPayload(tx);
+      const reqs: X402PaymentRequirements = {
+        scheme: 'exact',
+        network: 'hedera:testnet',
+        amount: '500000000',
+        asset: '0.0.0',
+        payTo: recipientAccountId,
+        maxTimeoutSeconds: 180,
+        extra: { feePayer: feePayerAccountId },
+      };
+
+      const verifyRes = await verifyPaymentPayload(payload, reqs);
+      assert.strictEqual(verifyRes.valid, true);
+
+      const settleRes = await settlePaymentPayload(payload, reqs);
+      assert.strictEqual(settleRes.success, true);
+      assert.strictEqual(settleRes.transactionId, `${feePayerAccountId}@1700000000.123456789`);
+
+      const verifyCall = recordedCalls.find((c) => c.url.endsWith('/verify'));
+      assert.strictEqual(verifyCall?.body?.x402Version, 2);
+      assert.strictEqual(verifyCall?.body?.paymentPayload?.x402Version, 2);
+      assert.strictEqual(verifyCall?.body?.paymentPayload?.payload?.transaction, payload.transactionBytes);
+      assert.deepStrictEqual(verifyCall?.body?.paymentRequirements, reqs);
+    } finally {
+      globalThis.fetch = prevFetch;
+      if (prevUrl !== undefined) process.env.HEDERA_FACILITATOR_URL = prevUrl;
+      else delete process.env.HEDERA_FACILITATOR_URL;
+    }
   });
 });
