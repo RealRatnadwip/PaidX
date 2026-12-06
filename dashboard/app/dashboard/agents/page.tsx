@@ -38,6 +38,9 @@ import {
   HEDERA_TESTNET_RPC_URL,
   ensureHederaTestnetNetwork,
   testHederaRpcConnectivity,
+  waitForMetaMaskProvider,
+  isMobileDeviceBrowser,
+  getMetaMaskDeepLinkUrl,
   MetaMaskError,
   type RpcTestResult,
 } from '@/lib/hedera/chain';
@@ -348,14 +351,20 @@ export default function AgentWalletPage() {
     setIsLinkingMetaMask(true);
 
     try {
-      if (typeof window === 'undefined' || !(window as any).ethereum) {
+      const ethereum = await waitForMetaMaskProvider(1200);
+      if (!ethereum?.request) {
+        if (isMobileDeviceBrowser() && typeof window !== 'undefined') {
+          window.location.href = getMetaMaskDeepLinkUrl();
+          throw new MetaMaskError(
+            'Opening PaidX in MetaMask Mobile so your wallet can sign directly.',
+            -32603
+          );
+        }
         throw new MetaMaskError(
-          'MetaMask extension is not detected in your browser. Please install MetaMask to use 1-click EVM wallet linking.',
+          'MetaMask provider was not detected. Make sure the MetaMask extension is enabled/unlocked (or open PaidX in MetaMask Mobile).',
           -32603
         );
       }
-
-      const ethereum = (window as any).ethereum;
 
       // 1. Request accounts with user consent
       setMetaMaskStatusText('Connecting to MetaMask...');

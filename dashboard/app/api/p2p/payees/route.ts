@@ -74,6 +74,7 @@ export async function POST(req: NextRequest) {
       .eq('user_id', user.id)
       .eq('chain_id', CHAIN_ID)
       .eq('is_primary', true)
+      .limit(1)
       .maybeSingle();
 
     const relayerAddress = getSessionAccountAddress();

@@ -23,7 +23,7 @@ android/gradlew.bat
 android/gradle/wrapper/gradle-wrapper.jar
 *.jks
 *.keystore
-*.apk
+!releases/*.apk
 *.aab
 *.ap_
 

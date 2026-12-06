@@ -1340,3 +1340,76 @@ export async function reconcileSingleP2pTransfer(
 
   return refreshed ?? transfer;
 }
+
+/**
+ * Cancels an unsubmitted prepared transfer (`awaiting_signature` or `reserved` with no `tx_hash`)
+ * and atomically releases the sender's reserved daily P2P limit.
+ */
+export async function cancelPreparedP2pTransfer(
+  supabase: SupabaseClient<Database>,
+  params: {
+    transferId: string;
+    userId: string;
+    reason?: string;
+  },
+  deps?: Pick<P2pExecutorDeps, 'auditFn'>
+): Promise<{
+  ok: boolean;
+  httpStatus: number;
+  code?: string;
+  error?: string;
+  transfer: P2pTransferRow | null;
+}> {
+  const auditFn = deps?.auditFn ?? writeP2pAuditLog;
+  const { data: transfer } = await supabase
+    .from('p2p_transfers')
+    .select('*')
+    .eq('id', params.transferId)
+    .eq('sender_user_id', params.userId)
+    .maybeSingle();
+
+  if (!transfer) {
+    return {
+      ok: false,
+      httpStatus: 404,
+      code: 'NOT_FOUND',
+      error: 'Transfer not found.',
+      transfer: null,
+    };
+  }
+
+  if (
+    transfer.tx_hash ||
+    (transfer.status !== 'awaiting_signature' && transfer.status !== 'reserved')
+  ) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'CANNOT_CANCEL_SUBMITTED',
+      error: `Transfer in status "${transfer.status}" cannot be cancelled.`,
+      transfer,
+    };
+  }
+
+  await releaseTransferIfWon(
+    supabase,
+    transfer,
+    'failed',
+    params.reason || 'Cancelled by sender before submission.',
+    'CANCELLED_BY_SENDER',
+    null,
+    auditFn
+  );
+
+  const { data: latest } = await supabase
+    .from('p2p_transfers')
+    .select('*')
+    .eq('id', transfer.id)
+    .maybeSingle();
+
+  return {
+    ok: true,
+    httpStatus: 200,
+    transfer: latest ?? transfer,
+  };
+}

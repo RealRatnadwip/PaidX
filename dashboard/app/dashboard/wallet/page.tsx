@@ -10,7 +10,8 @@ import { getRealUserSession, UserSession } from '@/lib/auth';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { obtainPasskeyAssertion } from '@/lib/auth/passkeyClient';
 import { CHAIN_ID, EXPLORER_URL, getExplorerTxUrl, getExplorerAddressUrl, truncateAddress } from '@/lib/base';
-import { getBrowserPublicClient, getBrowserWalletClient } from '@/lib/chain';
+import { getBrowserPublicClient, getBrowserWalletClient, ensureSepoliaNetwork } from '@/lib/chain';
+import { waitForMetaMaskProvider, isMobileDeviceBrowser, getMetaMaskDeepLinkUrl } from '@/lib/hedera/chain';
 import { SUPPORTED_TOKENS, SupportedTokenSymbol, FAUCET_CONFIG } from '@/lib/tokens';
 import { ERC20_ABI } from '@/lib/contracts';
 import {
@@ -283,12 +284,17 @@ export default function ConsoleWalletPage() {
 
   // Connect MetaMask if not loaded from session
   const handleConnectMetaMask = async () => {
-    if (typeof window === 'undefined' || !window.ethereum) {
-      alert('MetaMask is not installed. Please install MetaMask to use this wallet.');
+    const provider = await waitForMetaMaskProvider(1200);
+    if (!provider?.request) {
+      if (isMobileDeviceBrowser() && typeof window !== 'undefined') {
+        window.location.href = getMetaMaskDeepLinkUrl();
+        return;
+      }
+      alert('MetaMask provider was not detected. Make sure the MetaMask extension is enabled and unlocked.');
       return;
     }
     try {
-      const accounts = (await window.ethereum.request({
+      const accounts = (await provider.request({
         method: 'eth_requestAccounts',
       })) as string[];
       if (accounts && accounts[0] && isAddress(accounts[0])) {
@@ -302,11 +308,12 @@ export default function ConsoleWalletPage() {
 
   // Add USDC to MetaMask via EIP-747 (wallet_watchAsset)
   const handleAddUsdcToMetaMask = async () => {
-    if (typeof window === 'undefined' || !window.ethereum) return;
+    const provider = await waitForMetaMaskProvider();
+    if (!provider?.request) return;
     setWatchAssetStatus('idle');
 
     try {
-      const success = await window.ethereum.request({
+      const success = await provider.request({
         method: 'wallet_watchAsset',
         params: {
           type: 'ERC20',
@@ -410,23 +417,13 @@ export default function ConsoleWalletPage() {
     setTxHash(null);
 
     try {
-      if (typeof window === 'undefined' || !window.ethereum) {
+      const provider = await waitForMetaMaskProvider();
+      if (!provider?.request) {
         throw new Error('MetaMask is not available.');
       }
 
       // Check Chain ID and prompt switch if not Sepolia
-      const currentChainHex = await window.ethereum.request({ method: 'eth_chainId' });
-      const currentChainId = parseInt(currentChainHex as string, 16);
-      if (currentChainId !== CHAIN_ID) {
-        try {
-          await window.ethereum.request({
-            method: 'wallet_switchEthereumChain',
-            params: [{ chainId: `0x${CHAIN_ID.toString(16)}` }],
-          });
-        } catch {
-          throw new Error('Please switch MetaMask to Ethereum Sepolia Testnet before sending.');
-        }
-      }
+      await ensureSepoliaNetwork(provider);
 
       const senderAddress = connectedAddress as Address;
       const walletClient = await getBrowserWalletClient(senderAddress);

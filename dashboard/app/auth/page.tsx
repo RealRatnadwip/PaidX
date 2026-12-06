@@ -338,16 +338,24 @@ export default function AuthPage() {
           </form>
 
           {/* Passkey Alternative */}
-          <div className="pt-2 border-t border-[#1A2E38] space-y-2">
+          <div className="pt-3 border-t border-[#E2E8F0] dark:border-[#1A2E38] space-y-2">
             <Button
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => router.push('/onboarding')}
-              className="w-full border-emerald-500/30 text-emerald-300 hover:bg-emerald-500/10 font-mono text-xs flex items-center justify-center gap-2"
+              onClick={async () => {
+                setError(null);
+                const { data } = await supabase.auth.getSession();
+                if (data.session) {
+                  router.push('/onboarding');
+                } else {
+                  setInfoMessage('Sign in with your email or phone first — Passkey / Face ID unlocks your PaidX MPC wallet after login.');
+                }
+              }}
+              className="w-full border-[#CBD5E1] dark:border-emerald-500/30 text-[#0F766E] dark:text-emerald-300 hover:bg-[#ECFDF5] dark:hover:bg-emerald-500/10 font-mono text-xs flex items-center justify-center gap-2"
             >
-              <Fingerprint className="w-4 h-4 text-emerald-400" />
-              <span>Sign in with Passkey / Face ID</span>
+              <Fingerprint className="w-4 h-4 text-[#10B981] dark:text-emerald-400" />
+              <span>Passkey / Face ID Wallet Unlock</span>
             </Button>
           </div>
         </div>

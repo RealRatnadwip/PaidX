@@ -1,7 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getExplorerTxUrl } from '@/lib/base';
 import { requireAuthenticatedUser } from '@/lib/server/auth';
-import { reconcileSingleP2pTransfer } from '@/lib/server/p2pExecutor';
+import {
+  cancelPreparedP2pTransfer,
+  reconcileSingleP2pTransfer,
+} from '@/lib/server/p2pExecutor';
 import { redactTransferForViewer, sanitizeP2pError } from '@/lib/server/p2pSecurity';
 import { createServerSupabaseClient } from '@/lib/supabase/server';
 
@@ -62,6 +65,42 @@ export async function GET(
     console.error('[api/p2p/transfers/[id] GET] Error:', sanitizeP2pError(err));
     return NextResponse.json(
       { error: 'Failed to load transfer details.' },
+      { status: 500 }
+    );
+  }
+}
+
+export async function DELETE(
+  req: NextRequest,
+  context: { params: Promise<{ id: string }> }
+) {
+  try {
+    const auth = await requireAuthenticatedUser(req);
+    if (auth.errorResponse) return auth.errorResponse;
+    const { user } = auth;
+
+    const { id } = await context.params;
+    const supabase = createServerSupabaseClient();
+    const res = await cancelPreparedP2pTransfer(supabase, {
+      transferId: id,
+      userId: user.id,
+    });
+
+    if (!res.ok) {
+      return NextResponse.json(
+        { error: res.error, code: res.code, transfer: res.transfer },
+        { status: res.httpStatus }
+      );
+    }
+
+    return NextResponse.json({
+      cancelled: true,
+      transfer: res.transfer ? redactTransferForViewer(res.transfer, user.id) : null,
+    });
+  } catch (err) {
+    console.error('[api/p2p/transfers/[id] DELETE] Error:', sanitizeP2pError(err));
+    return NextResponse.json(
+      { error: 'Failed to cancel prepared transfer.' },
       { status: 500 }
     );
   }

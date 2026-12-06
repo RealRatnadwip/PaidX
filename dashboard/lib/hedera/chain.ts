@@ -61,30 +61,206 @@ export class MetaMaskError extends Error {
   }
 }
 
+interface Eip6963AnnouncedProvider {
+  info?: {
+    uuid?: string;
+    name?: string;
+    icon?: string;
+    rdns?: string;
+  };
+  provider: any;
+}
+
+const eip6963Providers: Eip6963AnnouncedProvider[] = [];
+let eip6963ListenerAttached = false;
+
+function isConflictingNonMetaMaskProvider(p: any): boolean {
+  if (!p) return false;
+  return Boolean(
+    p.isBraveWallet ||
+      p.isCoinbaseWallet ||
+      p.isPhantom ||
+      p.isRabby ||
+      p.isOkxWallet ||
+      p.isTrust ||
+      p.isTokenPocket
+  );
+}
+
+function pickGenuineMetaMaskFromList(providers: any[]): any {
+  const genuine = providers.find(
+    (p: any) => p?.isMetaMask && !isConflictingNonMetaMaskProvider(p)
+  );
+  if (genuine) return genuine;
+
+  const anyMetaMask = providers.find((p: any) => p?.isMetaMask);
+  if (anyMetaMask) return anyMetaMask;
+
+  return providers[0] ?? null;
+}
+
+function findEip6963MetaMaskProvider(): any {
+  const preferredRdns = ['io.metamask', 'io.metamask.flask', 'io.metamask.mmi'];
+  for (const rdns of preferredRdns) {
+    const match = eip6963Providers.find(
+      (entry) => entry.info?.rdns?.toLowerCase() === rdns && entry.provider
+    );
+    if (match) return match.provider;
+  }
+
+  const byName = eip6963Providers.find(
+    (entry) =>
+      typeof entry.info?.name === 'string' &&
+      entry.info.name.toLowerCase().includes('metamask') &&
+      entry.provider
+  );
+  if (byName) return byName.provider;
+
+  const byFlag = eip6963Providers.find(
+    (entry) => entry.provider?.isMetaMask && !isConflictingNonMetaMaskProvider(entry.provider)
+  );
+  return byFlag?.provider ?? null;
+}
+
+function recordEip6963Announcement(detail: any): void {
+  if (!detail?.provider) return;
+  const exists = eip6963Providers.some(
+    (entry) =>
+      entry.provider === detail.provider ||
+      (detail.info?.uuid && entry.info?.uuid === detail.info.uuid)
+  );
+  if (!exists) {
+    eip6963Providers.push({ info: detail.info, provider: detail.provider });
+  }
+}
+
+export function initEip6963Listener(): void {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (!eip6963ListenerAttached) {
+    window.addEventListener('eip6963:announceProvider', ((event: CustomEvent) => {
+      recordEip6963Announcement(event?.detail);
+    }) as EventListener);
+    eip6963ListenerAttached = true;
+  }
+  try {
+    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+      window.dispatchEvent(new Event('eip6963:requestProvider'));
+    }
+  } catch {
+    // Ignore dispatch errors in non-DOM test shims
+  }
+}
+
+export function resetEip6963ProvidersForTest(): void {
+  eip6963Providers.length = 0;
+  eip6963ListenerAttached = false;
+}
+
 /**
- * Resolves the genuine MetaMask provider, cleanly filtering out conflicting
- * browser extensions such as Brave Wallet in multi-provider environments.
+ * Resolves the genuine MetaMask provider across:
+ *   1. Explicit `customEthereum` override (multi-provider list filtered for MetaMask)
+ *   2. EIP-6963 announcements (`io.metamask` / MetaMask extensions even when another wallet replaced `window.ethereum`)
+ *   3. `window.ethereum` (and `window.ethereum.providers` / legacy `window.web3.currentProvider`)
  */
 export function getMetaMaskEthereumProvider(customEthereum?: any): any {
-  const eth = customEthereum || (typeof window !== 'undefined' ? (window as any).ethereum : null);
+  if (customEthereum) {
+    if (Array.isArray(customEthereum.providers) && customEthereum.providers.length > 0) {
+      return pickGenuineMetaMaskFromList(customEthereum.providers);
+    }
+    return customEthereum;
+  }
+
+  initEip6963Listener();
+
+  const eip6963Match = findEip6963MetaMaskProvider();
+  if (eip6963Match) {
+    return eip6963Match;
+  }
+
+  if (typeof window === 'undefined') return null;
+
+  const eth = (window as any).ethereum || (window as any).web3?.currentProvider || null;
   if (!eth) return null;
 
-  // Handle multiple wallet providers (e.g. Brave Wallet + MetaMask installed together)
   if (Array.isArray(eth.providers) && eth.providers.length > 0) {
-    // 1. Look strictly for genuine MetaMask (not Brave Wallet spoofing isMetaMask)
-    const genuineMetaMask = eth.providers.find(
-      (p: any) => p.isMetaMask && !p.isBraveWallet
-    );
-    if (genuineMetaMask) return genuineMetaMask;
-
-    // 2. Fallback: any provider declaring isMetaMask
-    const anyMetaMask = eth.providers.find((p: any) => p.isMetaMask);
-    if (anyMetaMask) return anyMetaMask;
-
-    return eth.providers[0];
+    return pickGenuineMetaMaskFromList(eth.providers);
   }
 
   return eth;
+}
+
+/**
+ * Waits briefly for MetaMask injection (`eip6963:announceProvider` or `ethereum#initialized`)
+ * so fast clicks, MV3 lazy extension injection, or competing wallet extensions still resolve MetaMask.
+ */
+export async function waitForMetaMaskProvider(timeoutMs = 1200): Promise<any | null> {
+  const immediate = getMetaMaskEthereumProvider();
+  const hasEip6963MetaMask = Boolean(findEip6963MetaMaskProvider());
+  if (hasEip6963MetaMask) {
+    return immediate;
+  }
+  if (immediate?.isMetaMask && !isConflictingNonMetaMaskProvider(immediate)) {
+    return immediate;
+  }
+
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') {
+    return immediate;
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+
+    const finish = (provider: any | null) => {
+      if (settled) return;
+      settled = true;
+      window.removeEventListener('eip6963:announceProvider', onAnnounce as EventListener);
+      window.removeEventListener('ethereum#initialized', onInit);
+      clearTimeout(timer);
+      resolve(provider);
+    };
+
+    const onAnnounce = (event: CustomEvent) => {
+      recordEip6963Announcement(event?.detail);
+      const mm = findEip6963MetaMaskProvider();
+      if (mm) finish(mm);
+    };
+
+    const onInit = () => {
+      const candidate = getMetaMaskEthereumProvider();
+      if (candidate) finish(candidate);
+    };
+
+    window.addEventListener('eip6963:announceProvider', onAnnounce as EventListener);
+    window.addEventListener('ethereum#initialized', onInit);
+
+    const timer = setTimeout(() => {
+      finish(getMetaMaskEthereumProvider());
+    }, timeoutMs);
+
+    initEip6963Listener();
+  });
+}
+
+export function isMobileDeviceBrowser(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+}
+
+/**
+ * Builds the official MetaMask Mobile universal dapp link for mobile browsers / in-app WebViews
+ * where Chrome extensions are not injected and the installed MetaMask Mobile app handles Web3 signing.
+ */
+export function getMetaMaskDeepLinkUrl(targetUrl?: string): string {
+  const fallbackHost = 'console.paidx.cc';
+  if (targetUrl) {
+    const stripped = targetUrl.replace(/^https?:\/\//i, '');
+    return `https://metamask.app.link/dapp/${stripped}`;
+  }
+  if (typeof window !== 'undefined' && window.location?.host) {
+    const pathAndQuery = `${window.location.pathname || ''}${window.location.search || ''}`;
+    return `https://metamask.app.link/dapp/${window.location.host}${pathAndQuery}`;
+  }
+  return `https://metamask.app.link/dapp/${fallbackHost}`;
 }
 
 /**
