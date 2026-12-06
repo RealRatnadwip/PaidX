@@ -725,8 +725,7 @@ test('Auth, WebAuthn, Admin Recovery & Env Configuration Suite', async (t) => {
   await t.test('6. Active codebase has zero remaining super_admin or supervisor references', () => {
     const scanRoots = [
       path.join(repoRoot, 'dashboard'),
-      path.join(repoRoot, 'supabase'),
-      path.join(repoRoot, 'sql-editor'),
+      path.join(repoRoot, 'sql'),
       path.join(repoRoot, 'docs', 'recovery'),
       path.join(repoRoot, 'paidx-ops'),
     ];
@@ -758,8 +757,10 @@ test('Auth, WebAuthn, Admin Recovery & Env Configuration Suite', async (t) => {
           const line = lines[idx];
           // Allow the explicit idempotent cleanup DROP statement (and its drop comment) in the migration per SPEC §3.3(9)
           if (
-            rel === 'supabase/migrations/20261206010000_account_recovery_isolated.sql' &&
-            (/^\s*DROP\s+TABLE\s+IF\s+EXISTS\s+public\.recovery_supervisors\s*;/i.test(line) ||
+            (rel === 'sql/migrations/20261206010000_account_recovery_isolated.sql' ||
+              rel === 'sql/master.sql' ||
+              rel === 'sql/drop.sql') &&
+            (/^\s*DROP\s+TABLE\s+IF\s+EXISTS\s+public\.recovery_supervisors(?:\s+CASCADE)?\s*;/i.test(line) ||
               /^\s*--\s*.*(?:remove|drop)\s+.*recovery_supervisors/i.test(line))
           ) {
             continue;

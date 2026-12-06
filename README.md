@@ -288,8 +288,7 @@ PaidX/
 │   ├── api/             # Vercel serverless entry points
 │   └── src/             # Transport layers, tool handlers, and policy logic
 ├── script/              # Foundry deployment scripts
-├── sql-editor/          # Consolidated SQL schema migration scripts
-├── supabase/            # Supabase configuration, migrations, and Edge functions
+├── sql/                 # Consolidated SQL master/drop scripts, migrations & Supabase config
 ├── test/                # Unit, integration, and E2E automated test suites
 └── web/                 # Next.js 15 Marketing & Landing page (paidx.cc)
     ├── app/             # Landing page App Router and waitlist API routes

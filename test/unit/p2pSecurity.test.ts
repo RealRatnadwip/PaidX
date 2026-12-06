@@ -646,11 +646,11 @@ test('P2P Rate Limiting & Error Sanitization', async (t) => {
     assert.equal(recipientView.note, null);
 
     const mig1 = fs.readFileSync(
-      path.resolve(process.cwd(), '../supabase/migrations/20261130090000_p2p_transfers.sql'),
+      path.resolve(process.cwd(), '../sql/migrations/20261130090000_p2p_transfers.sql'),
       'utf8'
     );
     const mig2 = fs.readFileSync(
-      path.resolve(process.cwd(), '../supabase/migrations/20261130120000_p2p_hardening_and_reconcile.sql'),
+      path.resolve(process.cwd(), '../sql/migrations/20261130120000_p2p_hardening_and_reconcile.sql'),
       'utf8'
     );
 
