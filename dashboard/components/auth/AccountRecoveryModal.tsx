@@ -4,7 +4,7 @@ import React, { useState, useEffect } from 'react';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
-import { APP_URL } from '@/lib/base';
+import { getAuthRedirectUrl } from '@/lib/base';
 import {
   X,
   Mail,
@@ -21,7 +21,7 @@ interface AccountRecoveryModalProps {
   defaultEmail?: string;
 }
 
-type RecoveryTab = 'email' | 'supervisor' | 'status';
+type RecoveryTab = 'email' | 'admin' | 'status';
 
 export function AccountRecoveryModal({
   isOpen,
@@ -37,7 +37,7 @@ export function AccountRecoveryModal({
   // Tab 1: Self-service email reset
   const [resetEmail, setResetEmail] = useState(defaultEmail);
 
-  // Tab 2: Ask Super Admin / Supervisor
+  // Tab 2: Ask Admin
   const [requestType, setRequestType] = useState<'forgot_password' | 'lost_email' | 'forgot_email'>('forgot_password');
   const [identifierHint, setIdentifierHint] = useState(defaultEmail);
   const [walletAddress, setWalletAddress] = useState('');
@@ -92,11 +92,11 @@ export function AccountRecoveryModal({
     try {
       const { error: resetErr } = await supabase.auth.resetPasswordForEmail(
         resetEmail.trim(),
-        { redirectTo: `${APP_URL}/auth/reset-password` }
+        { redirectTo: getAuthRedirectUrl('/auth/reset-password') }
       );
       if (resetErr) throw resetErr;
       setSuccess(
-        'If an account exists for that email, a password reset link has been sent. If you lost your email or hit rate limits, use the "Ask Admin / Supervisor" tab.'
+        'If an account exists for that email, a password reset link has been sent. If you lost your email or hit rate limits, use the "Ask Admin" tab.'
       );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Failed to send reset email.';
@@ -106,7 +106,7 @@ export function AccountRecoveryModal({
     }
   };
 
-  const handleSupervisorRequest = async (e: React.FormEvent) => {
+  const handleAdminRequest = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
     setSuccess(null);
@@ -181,7 +181,7 @@ export function AccountRecoveryModal({
               Account Recovery & Support
             </h2>
             <p className="text-xs text-[#667085] dark:text-[#94A3B8]">
-              Reset via email or connect with a PaidX Super Admin / Supervisor
+              Reset via email or connect with a PaidX Admin
             </p>
           </div>
           <button
@@ -214,12 +214,12 @@ export function AccountRecoveryModal({
           <button
             type="button"
             onClick={() => {
-              setTab('supervisor');
+              setTab('admin');
               setError(null);
               setSuccess(null);
             }}
             className={`py-2 px-2 rounded-lg flex items-center justify-center gap-1.5 transition-all ${
-              tab === 'supervisor'
+              tab === 'admin'
                 ? 'bg-white dark:bg-[#1749F5] text-[#090B12] dark:text-white font-semibold shadow-xs'
                 : 'text-[#667085] dark:text-[#94A3B8]'
             }`}
@@ -275,8 +275,8 @@ export function AccountRecoveryModal({
           </form>
         )}
 
-        {tab === 'supervisor' && (
-          <form onSubmit={handleSupervisorRequest} className="space-y-3">
+        {tab === 'admin' && (
+          <form onSubmit={handleAdminRequest} className="space-y-3">
             <div>
               <label className="block text-xs font-medium text-[#334155] dark:text-[#CBD5E1] mb-1">
                 What do you need help with?
@@ -362,7 +362,7 @@ export function AccountRecoveryModal({
             </div>
 
             <Button type="submit" variant="primary" className="w-full" isLoading={isLoading}>
-              Submit Request to Super Admin / Supervisor
+              Submit Request to Admin
             </Button>
 
             {createdTicket && (

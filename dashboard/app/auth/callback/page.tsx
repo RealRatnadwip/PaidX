@@ -20,10 +20,19 @@ export default function AuthCallbackPage() {
       try {
         const supabase = createBrowserSupabaseClient();
 
+        let isRecovery = false;
+
         // 1. Handle PKCE auth code exchange if present in query parameters
         if (typeof window !== 'undefined') {
           const params = new URLSearchParams(window.location.search);
           const code = params.get('code');
+          const type = params.get('type');
+          const rawNext = params.get('next');
+          const safeNext =
+            rawNext && rawNext.startsWith('/') && !rawNext.startsWith('//') && !rawNext.includes('\\')
+              ? rawNext
+              : null;
+          isRecovery = type === 'recovery' || safeNext === '/auth/reset-password';
 
           if (code) {
             const { error: exchangeError } = await supabase.auth.exchangeCodeForSession(code);
@@ -36,6 +45,10 @@ export default function AuthCallbackPage() {
         // 2. Fetch and confirm verified real session
         const session = await getRealUserSession();
         if (session) {
+          if (isRecovery) {
+            router.replace('/auth/reset-password');
+            return;
+          }
           setUserSession(session);
           setStatus('success');
           return;
@@ -44,6 +57,10 @@ export default function AuthCallbackPage() {
         // 3. Check for implicit hash session token if applicable
         const { data: authData } = await supabase.auth.getSession();
         if (authData.session) {
+          if (isRecovery) {
+            router.replace('/auth/reset-password');
+            return;
+          }
           const user = authData.session.user;
           setUserSession({
             id: user.id,

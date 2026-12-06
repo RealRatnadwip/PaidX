@@ -8,7 +8,7 @@ import { Card } from '@/components/ui/Card';
 import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
-import { APP_URL, SITE_URL } from '@/lib/base';
+import { getAuthRedirectUrl, SITE_URL } from '@/lib/base';
 import { CheckCircle2, AlertTriangle, ArrowRight, Mail, ExternalLink, RefreshCw } from 'lucide-react';
 
 function ConfirmedContent() {
@@ -32,7 +32,7 @@ function ConfirmedContent() {
     setResendFeedback(null);
 
     try {
-      const emailRedirectTo = `${APP_URL}/auth/confirmed`;
+      const emailRedirectTo = getAuthRedirectUrl('/auth/confirmed');
       const { error } = await supabase.auth.resend({
         type: 'signup',
         email: resendEmail.trim(),
@@ -91,7 +91,7 @@ function ConfirmedContent() {
               </div>
 
               <div className="pt-2 space-y-3">
-                <Link href={`${APP_URL}/auth`} className="block w-full">
+                <Link href="/auth" className="block w-full">
                   <Button
                     variant="primary"
                     className="w-full text-xs font-semibold py-3 flex items-center justify-center gap-2 shadow-[0_4px_14px_rgba(32,69,232,0.25)]"
@@ -175,7 +175,7 @@ function ConfirmedContent() {
 
               <div className="pt-2 text-center border-t border-[#E2E8F0] dark:border-white/10 space-y-2">
                 <div>
-                  <Link href={`${APP_URL}/auth`} className="text-xs text-[#2045E8] hover:underline font-medium">
+                  <Link href="/auth" className="text-xs text-[#2045E8] hover:underline font-medium">
                     Return to Sign In
                   </Link>
                 </div>

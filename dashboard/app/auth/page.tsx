@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { Input } from '@/components/ui/Input';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { getRealUserSession, clearSession } from '@/lib/auth';
-import { APP_URL } from '@/lib/base';
+import { getAuthRedirectUrl } from '@/lib/base';
 import { ArrowRight, AlertCircle, Fingerprint, Sparkles } from 'lucide-react';
 
 export default function AuthPage() {
@@ -69,7 +69,7 @@ export default function AuthPage() {
     try {
       if (mode === 'register') {
         if (channel === 'email') {
-          const redirectUrl = `${APP_URL}/auth/confirmed`;
+          const redirectUrl = getAuthRedirectUrl('/auth/confirmed');
 
           const { data, error: signUpError } = await supabase.auth.signUp({
             email,
@@ -331,7 +331,7 @@ export default function AuthPage() {
                   onClick={() => setShowRecoveryModal(true)}
                   className="text-xs font-archivo text-[#1749F5] dark:text-[#7C9BFF] hover:underline"
                 >
-                  Forgot password or email? Ask Admin / Supervisor
+                  Forgot password or email? Ask Admin
                 </button>
               </div>
             )}
