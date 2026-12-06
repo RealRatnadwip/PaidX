@@ -1,15 +1,15 @@
 -- ==============================================================================
--- PaidX Isolated Account Recovery & Super Admin Schema
--- Dedicated ONLY to account recovery & supervisor management (no MCP tables).
+-- PaidX Isolated Account Recovery Schema
+-- Dedicated ONLY to account recovery (no MCP tables).
 -- ==============================================================================
 
--- 1. Extend profiles.role check to allow 'supervisor' (never 'super_admin' in client rows)
+-- 1. Align profiles.role check to standard PaidX roles ('admin' gates recovery)
 ALTER TABLE public.profiles
   DROP CONSTRAINT IF EXISTS profiles_role_check;
 
 ALTER TABLE public.profiles
   ADD CONSTRAINT profiles_role_check
-  CHECK (role IN ('user', 'merchant', 'supervisor', 'admin'));
+  CHECK (role IN ('user', 'merchant', 'admin', 'payer', 'normal_user'));
 
 -- Prevent any non-service_role caller from escalating their own or another user's role
 CREATE OR REPLACE FUNCTION public.prevent_client_role_escalation()
@@ -32,18 +32,8 @@ CREATE TRIGGER trg_block_client_role_escalation
   BEFORE INSERT OR UPDATE ON public.profiles
   FOR EACH ROW EXECUTE FUNCTION public.prevent_client_role_escalation();
 
--- 2. Approved Supervisors Allowlist (managed strictly by Super Admin via service_role)
-CREATE TABLE IF NOT EXISTS public.recovery_supervisors (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID UNIQUE REFERENCES public.profiles(id) ON DELETE CASCADE,
-  email TEXT UNIQUE NOT NULL,
-  added_by_email TEXT NOT NULL,
-  is_active BOOLEAN NOT NULL DEFAULT TRUE,
-  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
-);
-
-ALTER TABLE public.recovery_supervisors ENABLE ROW LEVEL SECURITY;
+-- 2. Drop deprecated legacy allowlist table if previously created
+DROP TABLE IF EXISTS public.recovery_supervisors;
 
 -- 3. Account Recovery Requests
 CREATE TABLE IF NOT EXISTS public.account_recovery_requests (
@@ -73,16 +63,23 @@ CREATE INDEX IF NOT EXISTS idx_recovery_requests_ref
 
 ALTER TABLE public.account_recovery_requests ENABLE ROW LEVEL SECURITY;
 
--- 4. Immutable Audit Log for Super Admin / Supervisor Actions
+-- 4. Immutable Audit Log for Admin Actions
 CREATE TABLE IF NOT EXISTS public.account_recovery_audit_log (
   id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
   request_id UUID NOT NULL REFERENCES public.account_recovery_requests(id) ON DELETE CASCADE,
   actor_email TEXT NOT NULL,
-  actor_role TEXT NOT NULL CHECK (actor_role IN ('super_admin', 'supervisor')),
+  actor_role TEXT NOT NULL CHECK (actor_role IN ('admin')),
   action TEXT NOT NULL,
   details JSONB NOT NULL DEFAULT '{}'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+
+ALTER TABLE public.account_recovery_audit_log
+  DROP CONSTRAINT IF EXISTS account_recovery_audit_log_actor_role_check;
+
+ALTER TABLE public.account_recovery_audit_log
+  ADD CONSTRAINT account_recovery_audit_log_actor_role_check
+  CHECK (actor_role IN ('admin'));
 
 CREATE INDEX IF NOT EXISTS idx_recovery_audit_request
   ON public.account_recovery_audit_log(request_id, created_at DESC);
