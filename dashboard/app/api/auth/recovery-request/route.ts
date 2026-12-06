@@ -96,7 +96,7 @@ export async function POST(request: Request) {
         referenceCode,
         statusToken,
         message:
-          'Your recovery request has been queued for Super Admin / Supervisor review.',
+          'Your recovery request has been queued for Admin review.',
       },
       { status: 201 }
     );

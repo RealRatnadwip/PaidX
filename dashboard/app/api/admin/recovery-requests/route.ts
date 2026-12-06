@@ -10,7 +10,7 @@ export async function GET(request: Request) {
   const operator = await verifyRecoveryOperator(request);
   if (!operator) {
     return NextResponse.json(
-      { error: 'Forbidden: Super Admin or Supervisor access required.' },
+      { error: 'Forbidden: Admin access required.' },
       { status: 403 }
     );
   }

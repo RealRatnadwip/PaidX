@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { getAuthRedirectUrl } from '@/lib/base';
 import {
   getRecoveryAdminClient,
   maskEmail,
@@ -13,7 +14,7 @@ export async function POST(
   const operator = await verifyRecoveryOperator(request);
   if (!operator) {
     return NextResponse.json(
-      { error: 'Forbidden: Super Admin or Supervisor access required.' },
+      { error: 'Forbidden: Admin access required.' },
       { status: 403 }
     );
   }
@@ -58,12 +59,11 @@ export async function POST(
       );
     }
 
-    const appUrl = (process.env.RECOVERY_APP_URL || process.env.NEXT_PUBLIC_APP_URL || 'https://console.paidx.cc').replace(/\/+$/, '');
     const { data: linkData, error: linkError } = await supabase.auth.admin.generateLink({
       type: 'recovery',
       email: targetEmail,
       options: {
-        redirectTo: `${appUrl}/auth/reset-password`,
+        redirectTo: getAuthRedirectUrl('/auth/reset-password'),
       },
     });
 
