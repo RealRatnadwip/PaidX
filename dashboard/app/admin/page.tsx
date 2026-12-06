@@ -11,6 +11,7 @@ import { getRealUserSession, UserSession } from '@/lib/auth';
 import { createBrowserSupabaseClient } from '@/lib/supabase/client';
 import { getMerchantRegistryAddress, MERCHANT_REGISTRY_ABI } from '@/lib/contracts';
 import { getBrowserPublicClient, getBrowserWalletClient, CHAIN_ID } from '@/lib/chain';
+import { waitForMetaMaskProvider } from '@/lib/hedera/chain';
 import { getExplorerTxUrl, getExplorerAddressUrl, truncateAddress } from '@/lib/base';
 import { isAddress, keccak256, stringToHex, type Address, type Hash } from 'viem';
 import {
@@ -103,13 +104,14 @@ export default function AdminDashboardPage() {
       }
 
       // Check MetaMask connected address
-      if (typeof window === 'undefined' || !window.ethereum) {
+      const provider = await waitForMetaMaskProvider();
+      if (!provider?.request) {
         setAuthError('MetaMask browser extension is required for on-chain administrative signing.');
         setIsAuthorized(false);
         return;
       }
 
-      const accounts = (await window.ethereum.request({ method: 'eth_accounts' })) as string[];
+      const accounts = (await provider.request({ method: 'eth_accounts' })) as string[];
       if (!accounts || accounts.length === 0) {
         setAuthError('Please connect your admin MetaMask account.');
         setIsAuthorized(false);
@@ -188,9 +190,10 @@ export default function AdminDashboardPage() {
 
   // Connect MetaMask helper
   const handleConnect = async () => {
-    if (typeof window === 'undefined' || !window.ethereum) return;
+    const provider = await waitForMetaMaskProvider();
+    if (!provider?.request) return;
     try {
-      await window.ethereum.request({ method: 'eth_requestAccounts' });
+      await provider.request({ method: 'eth_requestAccounts' });
       await verifyAdminAccess();
     } catch (err) {
       console.warn('[Connect Error]:', err);

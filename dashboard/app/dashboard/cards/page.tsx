@@ -13,6 +13,7 @@ import { truncateAddress, PAYMENT_TOKEN_ADDRESS, getExplorerTxUrl } from '@/lib/
 import { formatUsdc } from '@/lib/currency';
 import { getCardRegistryAddress, CARD_REGISTRY_ABI } from '@/lib/contracts';
 import { getBrowserPublicClient, getBrowserWalletClient, CHAIN_ID } from '@/lib/chain';
+import { waitForMetaMaskProvider } from '@/lib/hedera/chain';
 import type { Address, Hash } from 'viem';
 import {
   CreditCard,
@@ -361,7 +362,8 @@ export default function CardsAndLimitsPage() {
       const cardHash = prepData.uidHash as `0x${string}`;
 
       // 2. Prompt user to sign registerCard on-chain via MetaMask if not already on-chain
-      if (typeof window === 'undefined' || !window.ethereum) {
+      const provider = await waitForMetaMaskProvider();
+      if (!provider?.request) {
         throw new Error('MetaMask is required to sign on-chain card registration.');
       }
 
@@ -452,7 +454,8 @@ export default function CardsAndLimitsPage() {
 
       // If registered on-chain, require MetaMask and sync CardRegistry first
       if (card.registration_tx_hash) {
-        if (typeof window === 'undefined' || !window.ethereum) {
+        const provider = await waitForMetaMaskProvider();
+        if (!provider?.request) {
           throw new Error('MetaMask is required to freeze or unfreeze this on-chain card.');
         }
         const userAddress = (session?.smartAccountAddress || session?.eoaAddress) as Address;
@@ -531,7 +534,8 @@ export default function CardsAndLimitsPage() {
 
       // 1. Revoke on-chain first — a revoked card can never be re-activated
       if (card.registration_tx_hash) {
-        if (typeof window === 'undefined' || !window.ethereum) {
+        const provider = await waitForMetaMaskProvider();
+        if (!provider?.request) {
           throw new Error('MetaMask is required to revoke this card on-chain before it can be deleted.');
         }
 

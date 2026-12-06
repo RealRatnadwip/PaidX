@@ -12,7 +12,13 @@ import { getRealUserSession, UserSession, UserRole } from '@/lib/auth';
 import { registerPasskeyWithServer, obtainPasskeyAssertion } from '@/lib/auth/passkeyClient';
 import { PAYMENT_TOKEN_ADDRESS, truncateAddress, getExplorerTxUrl } from '@/lib/base';
 import { getBrowserPublicClient, getBrowserWalletClient, ensureSepoliaNetwork, CHAIN_ID } from '@/lib/chain';
-import { getMetaMaskEthereumProvider } from '@/lib/hedera/chain';
+import {
+  getMetaMaskEthereumProvider,
+  waitForMetaMaskProvider,
+  initEip6963Listener,
+  isMobileDeviceBrowser,
+  getMetaMaskDeepLinkUrl,
+} from '@/lib/hedera/chain';
 import { getUpgradeStatus, checkWalletCapabilities, triggerSmartAccountUpgrade, UpgradeStatusResult } from '@/lib/eip7702';
 import { getCardRegistryAddress, CARD_REGISTRY_ABI, ERC20_ABI } from '@/lib/contracts';
 import { isAddress, parseUnits, type Address, type Hash, type Hex } from 'viem';
@@ -206,10 +212,13 @@ export default function OnboardingPage() {
     init();
   }, [router, supabase]);
 
-  // AccountsChanged listener
+  const [walletMissingMobileFallback, setWalletMissingMobileFallback] = useState(false);
+
+  // AccountsChanged + EIP-6963 discovery listener
   useEffect(() => {
-    const provider = getMetaMaskEthereumProvider();
-    if (!provider?.on) return;
+    let cancelled = false;
+    let attachedProvider: any = null;
+    initEip6963Listener();
 
     const handleAccountsChanged = async (accounts: unknown) => {
       const accList = accounts as string[];
@@ -234,14 +243,39 @@ export default function OnboardingPage() {
       }
     };
 
-    provider.on('accountsChanged', handleAccountsChanged);
+    const attachProvider = () => {
+      const provider = getMetaMaskEthereumProvider();
+      if (!provider?.on || attachedProvider === provider) return;
+      if (attachedProvider?.removeListener) {
+        attachedProvider.removeListener('accountsChanged', handleAccountsChanged);
+      }
+      attachedProvider = provider;
+      provider.on('accountsChanged', handleAccountsChanged);
+    };
+
+    attachProvider();
+    waitForMetaMaskProvider(1500).then(() => {
+      if (!cancelled) attachProvider();
+    });
+
+    const onProviderEvent = () => attachProvider();
+    if (typeof window !== 'undefined') {
+      window.addEventListener('eip6963:announceProvider', onProviderEvent);
+      window.addEventListener('ethereum#initialized', onProviderEvent);
+    }
+
     return () => {
-      provider.removeListener?.('accountsChanged', handleAccountsChanged);
+      cancelled = true;
+      attachedProvider?.removeListener?.('accountsChanged', handleAccountsChanged);
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('eip6963:announceProvider', onProviderEvent);
+        window.removeEventListener('ethereum#initialized', onProviderEvent);
+      }
     };
   }, [persistWalletOnServer]);
 
   const handleSwitchWallet = async () => {
-    const provider = getMetaMaskEthereumProvider();
+    const provider = await waitForMetaMaskProvider();
     if (!provider?.request) return;
     try {
       await provider.request({
@@ -258,11 +292,20 @@ export default function OnboardingPage() {
   const handleConnectWallet = async () => {
     setIsConnectingWallet(true);
     setWalletError(null);
+    setWalletMissingMobileFallback(false);
 
     try {
-      const provider = getMetaMaskEthereumProvider();
+      const provider = await waitForMetaMaskProvider(1200);
       if (!provider?.request) {
-        throw new Error('MetaMask is not installed. Please install MetaMask to proceed.');
+        setWalletMissingMobileFallback(true);
+        if (isMobileDeviceBrowser()) {
+          throw new Error(
+            'Mobile browsers & in-app views require opening PaidX inside the MetaMask Mobile browser. Tap "Open in MetaMask Mobile" below.'
+          );
+        }
+        throw new Error(
+          'MetaMask provider not detected yet. Make sure the MetaMask extension is enabled/unlocked (or disable competing wallet overrides), then click retry.'
+        );
       }
 
       const accounts = (await provider.request({
@@ -884,9 +927,20 @@ export default function OnboardingPage() {
             ) : (
               <div className="space-y-4 pt-2">
                 {walletError && (
-                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
-                    <AlertCircle className="w-4 h-4 shrink-0" />
-                    <span>{walletError}</span>
+                  <div className="p-3 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs space-y-2">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle className="w-4 h-4 shrink-0" />
+                      <span>{walletError}</span>
+                    </div>
+                    {walletMissingMobileFallback && (
+                      <a
+                        href={getMetaMaskDeepLinkUrl()}
+                        className="inline-flex items-center gap-1.5 text-xs font-semibold text-amber-300 hover:text-amber-200 underline"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Open in MetaMask Mobile App
+                      </a>
+                    )}
                   </div>
                 )}
 
